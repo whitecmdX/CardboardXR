@@ -3,6 +3,7 @@
     "rootNamespace": "CardboardXR.Demos.Browser",
     "references": [
         "CardboardXR.Demos",
+        "CardboardXR.Stereo",
         "CardboardXR.Hands",
         "CardboardXR.Interaction",
         "UnityEngine.UI",
