@@ -45,6 +45,39 @@ jobs:
           customParameters: -logFile -
           allowDirtyBuild: true
 
+      # GameCI reports a generic compiler failure for this project. Replay its generated Roslyn
+      # response files on failure so the actual C# diagnostics are preserved as an artifact.
+      - name: Collect C# compiler diagnostics
+        if: failure()
+        run: |
+          mkdir -p unity-diagnostics
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/github/workspace" \
+            -w /github/workspace \
+            unityci/editor:ubuntu-6000.6.8f1-ios-3 /bin/bash -lc '
+              set +e
+              output=/github/workspace/unity-diagnostics/compiler.txt
+              for response in Library/Bee/artifacts/*/CardboardXR.*.rsp Library/Bee/artifacts/*/Assembly-CSharp*.rsp; do
+                [ -f "$response" ] || continue
+                case "$response" in *.mvfrm.rsp) continue ;; esac
+                [ -f "${response}2" ] || continue
+                printf "\\n=== %s ===\\n" "$response" >> "$output"
+                /opt/unity/Editor/Data/DotNetSdk/dotnet exec \
+                  /opt/unity/Editor/Data/DotNetSdk/sdk/8.0.318/Roslyn/bincore/csc.dll \
+                  /noconfig /shared "@$response" "@${response}2" \
+                  /out:/tmp/unity-diagnostics.dll /refout:/tmp/unity-diagnostics.ref.dll \
+                  >> "$output" 2>&1
+              done
+            '
+          cat unity-diagnostics/compiler.txt || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: unity-compiler-diagnostics
+          path: unity-diagnostics/compiler.txt
+          if-no-files-found: ignore
+
       # A build without ARKit still compiles and runs, just with no AR, so fail loudly here.
       - name: Check ARKit is in the Xcode project
         run: |
