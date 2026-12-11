@@ -4,6 +4,7 @@ using CardboardXR.Interaction;
 using CardboardXR.UI;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
@@ -19,6 +20,7 @@ namespace CardboardXR.Demos.Browser
         CoreServices m_Core;
         RectTransform m_Home;
         TMP_Text m_Status;
+        BrowserWindow m_ResizingWindow;
 
         public override void OnDemoEnter(CoreServices core)
         {
@@ -41,8 +43,27 @@ namespace CardboardXR.Demos.Browser
 
         public bool TryBeginPinch(GameObject gazeTarget, PinchSource source)
         {
+            var action = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserAction>() : null;
+            if (action != null)
+            {
+                action.Invoke();
+                return true;
+            }
+
+            var resizeHandle = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserResizeHandle>() : null;
+            if (source == PinchSource.Hand && resizeHandle != null)
+            {
+                m_ResizingWindow = resizeHandle.GetComponentInParent<BrowserWindow>();
+                if (m_ResizingWindow != null)
+                {
+                    m_ResizingWindow.BeginResize(m_Core.HandTracker.PinchPoint);
+                    return true;
+                }
+            }
+
             if (source == PinchSource.Hand && m_Core.HandRig.HasGrabTarget)
                 return false;
+
             var window = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserWindow>() : null;
             if (window != null && window.Surface != null &&
                 (gazeTarget.transform == window.Surface || gazeTarget.transform.IsChildOf(window.Surface)))
@@ -54,7 +75,11 @@ namespace CardboardXR.Demos.Browser
             return false;
         }
 
-        public void EndPinch() { }
+        public void EndPinch()
+        {
+            m_ResizingWindow?.EndResize();
+            m_ResizingWindow = null;
+        }
 
         void BuildHome()
         {
@@ -116,17 +141,44 @@ namespace CardboardXR.Demos.Browser
         {
             for (var i = 0; i < m_Windows.Count; i++)
                 m_Windows[i].Tick();
+
+            if (m_ResizingWindow == null)
+                return;
+            if (!m_Core.HandRig.IsPinching || !m_Core.HandTracker.IsTracking)
+                EndPinch();
+            else
+                m_ResizingWindow.Resize(m_Core.HandTracker.PinchPoint);
         }
     }
+
+    // These controls use the same gaze/pinch route as the rest of the app without depending on a
+    // Unity EventSystem's Selectable handling. The native iOS page itself remains a non-interactive
+    // snapshot surface; all actions are routed back through BrowserDemo.
+    sealed class BrowserAction : MonoBehaviour, IPointerClickHandler
+    {
+        System.Action m_Action;
+
+        public void Initialize(System.Action action) => m_Action = action;
+        public void Invoke() => m_Action?.Invoke();
+        public void OnPointerClick(PointerEventData eventData) => Invoke();
+    }
+
+    sealed class BrowserResizeHandle : MonoBehaviour { }
 
     sealed class BrowserWindow : MonoBehaviour
     {
         const float k_Width = 620f;
         const float k_Height = 500f;
         CardboardXRWebView m_Web;
-        TMP_InputField m_Address;
+        static int s_NextWindowId;
+        TMP_Text m_Address;
         RawImage m_Page;
         RectTransform m_Root;
+        BoxCollider m_GrabCollider;
+        Vector3 m_BaseCanvasScale;
+        float m_SizeScale = 1f;
+        float m_ResizeStartDistance;
+        float m_ResizeStartScale;
         System.Action<BrowserWindow> m_Close;
         System.Action<string> m_Status;
         bool m_Disposed;
@@ -137,6 +189,7 @@ namespace CardboardXR.Demos.Browser
             System.Action<string> status, float distance)
         {
             var root = new GameObject("Browser Window", typeof(RectTransform));
+            root.name = $"Browser Window {++s_NextWindowId}";
             root.transform.SetParent(parent, false);
             var window = root.AddComponent<BrowserWindow>();
             window.Build(url, close, status, distance);
@@ -151,11 +204,11 @@ namespace CardboardXR.Demos.Browser
                 M3Theme.SurfaceContainer, M3Theme.k_ShapePanel);
             m_Root.gameObject.AddComponent<GazeCanvas>();
 
-            M3.IconButton("Back", m_Root, "arrow_back", M3Button.Variant.Text, new Vector2(-276f, 188f), () => m_Web.Back(), 52f);
-            M3.IconButton("Forward", m_Root, "arrow_forward", M3Button.Variant.Text, new Vector2(-222f, 188f), () => m_Web.Forward(), 52f);
-            M3.IconButton("Reload", m_Root, "refresh", M3Button.Variant.Text, new Vector2(-168f, 188f), () => m_Web.Reload(), 52f);
+            ActionButton("Back", m_Root, "arrow_back", new Vector2(-276f, 188f), () => m_Web.Back());
+            ActionButton("Forward", m_Root, "arrow_forward", new Vector2(-222f, 188f), () => m_Web.Forward());
+            ActionButton("Reload", m_Root, "refresh", new Vector2(-168f, 188f), () => m_Web.Reload());
             BuildAddressBar(url);
-            M3.IconButton("Close", m_Root, "close", M3Button.Variant.Text, new Vector2(276f, 188f), () => m_Close?.Invoke(this), 52f);
+            ActionButton("Close", m_Root, "close", new Vector2(276f, 188f), () => m_Close?.Invoke(this));
 
             var pageObject = new GameObject("Page", typeof(RectTransform));
             var pageRect = (RectTransform)pageObject.transform;
@@ -167,20 +220,25 @@ namespace CardboardXR.Demos.Browser
             m_Page.raycastTarget = true;
             m_Page.uvRect = new Rect(0f, 1f, 1f, -1f);
             m_Page.texture = PlaceholderTexture();
-            M3.IconButton("Scroll up", m_Root, "keyboard_arrow_up", M3Button.Variant.Text, new Vector2(-275f, -224f),
-                () => m_Web.Scroll(-380f), 48f);
-            M3.Text("Hint", m_Root, "Look at page links and pinch · grab this top bar to move", M3Theme.Type.LabelLarge,
-                new Vector2(0f, -224f), new Vector2(410f, 26f), M3Theme.OnSurfaceVariant);
-            M3.IconButton("Scroll down", m_Root, "keyboard_arrow_down", M3Button.Variant.Text, new Vector2(275f, -224f),
-                () => m_Web.Scroll(380f), 48f);
+            ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-275f, -224f), () => m_Web.Scroll(-380f), 48f);
+            M3.Text("Hint", m_Root, "Pinch links · drag top bar · pinch lower-right to resize", M3Theme.Type.LabelLarge,
+                new Vector2(-5f, -224f), new Vector2(380f, 26f), M3Theme.OnSurfaceVariant);
+            ActionButton("Scroll down", m_Root, "keyboard_arrow_down", new Vector2(222f, -224f), () => m_Web.Scroll(380f), 48f);
+
+            var resize = M3.Surface("Resize handle", m_Root, new Vector2(282f, -224f), new Vector2(44f, 44f),
+                M3Theme.SurfaceContainerHighest, M3Theme.k_ShapeSmall, raycastTarget: true);
+            resize.gameObject.AddComponent<BrowserResizeHandle>();
+            M3.Icon("Resize icon", m_Root, "open_in_full", 24f, new Vector2(282f, -224f), M3Theme.OnSurface);
 
             var body = gameObject.AddComponent<Rigidbody>();
             body.isKinematic = true;
             body.useGravity = false;
-            var collider = gameObject.AddComponent<BoxCollider>();
+            m_GrabCollider = gameObject.AddComponent<BoxCollider>();
             var metersPerDp = m_Root.GetComponent<M3Canvas>().Meters(1f);
-            collider.center = new Vector3(0f, 188f * metersPerDp, 0f);
-            collider.size = new Vector3(k_Width * metersPerDp, M3.k_ButtonHeight * metersPerDp, 0.04f);
+            m_BaseCanvasScale = m_Root.localScale;
+            // Keep the physical grab zone behind the UI plane so it cannot intercept gaze clicks.
+            m_GrabCollider.center = new Vector3(0f, 188f * metersPerDp, 0.04f);
+            m_GrabCollider.size = new Vector3(k_Width * metersPerDp, M3.k_ButtonHeight * metersPerDp, 0.04f);
             var grab = gameObject.AddComponent<XRGrabInteractable>();
             grab.movementType = XRGrabInteractable.MovementType.Instantaneous;
             grab.trackPosition = true;
@@ -191,36 +249,20 @@ namespace CardboardXR.Demos.Browser
 
         void BuildAddressBar(string url)
         {
-            var box = new GameObject("Address field", typeof(RectTransform), typeof(Image), typeof(TMP_InputField));
-            var rect = (RectTransform)box.transform;
-            rect.SetParent(m_Root, false);
-            rect.anchoredPosition = new Vector2(22f, 188f);
-            rect.sizeDelta = new Vector2(280f, 44f);
-            var fieldImage = box.GetComponent<Image>();
-            fieldImage.color = M3Theme.Surface;
-            var textObject = new GameObject("Text", typeof(RectTransform), typeof(TextMeshProUGUI));
-            var textRect = (RectTransform)textObject.transform;
-            textRect.SetParent(rect, false);
-            textRect.anchorMin = Vector2.zero;
-            textRect.anchorMax = Vector2.one;
-            textRect.offsetMin = new Vector2(12f, 2f);
-            textRect.offsetMax = new Vector2(-12f, -2f);
-            var text = textObject.GetComponent<TextMeshProUGUI>();
-            var assets = M3Assets.Instance;
-            if (assets != null)
-                text.font = assets.Regular;
-            text.fontSize = 18f;
-            text.color = M3Theme.OnSurface;
-            text.text = url;
-            text.overflowMode = TextOverflowModes.Ellipsis;
-            var input = box.GetComponent<TMP_InputField>();
-            input.targetGraphic = fieldImage;
-            input.textComponent = text;
-            input.text = url;
-            input.lineType = TMP_InputField.LineType.SingleLine;
-            input.onSubmit.AddListener(_ => LoadAddress());
-            m_Address = input;
-            M3.IconButton("Go", m_Root, "arrow_forward", M3Button.Variant.Tonal, new Vector2(184f, 188f), LoadAddress, 52f);
+            var addressSurface = M3.Surface("Address field", m_Root, new Vector2(22f, 188f), new Vector2(272f, 44f),
+                M3Theme.Surface, M3Theme.k_ShapeSmall, raycastTarget: true);
+            addressSurface.gameObject.AddComponent<BrowserAction>().Initialize(OpenAddressPrompt);
+            m_Address = M3.Text("Address", m_Root, url, M3Theme.Type.BodyMedium, new Vector2(4f, 188f),
+                new Vector2(220f, 40f), M3Theme.OnSurface, TextAlignmentOptions.Left);
+            ActionButton("Edit address", m_Root, "edit", new Vector2(184f, 188f), OpenAddressPrompt);
+        }
+
+        static void ActionButton(string name, RectTransform parent, string icon, Vector2 position, System.Action action, float size = 52f)
+        {
+            var background = M3.Surface(name, parent, position, new Vector2(size, size), M3Theme.SurfaceContainerHighest,
+                M3Theme.k_ShapeFull, raycastTarget: true);
+            background.gameObject.AddComponent<BrowserAction>().Initialize(action);
+            M3.Icon($"{name} icon", parent, icon, size * 0.45f, position, M3Theme.OnSurface);
         }
 
         Texture2D PlaceholderTexture()
@@ -236,12 +278,15 @@ namespace CardboardXR.Demos.Browser
         void StartWeb(string url)
         {
             var placeholder = m_Page.texture;
-            m_Web = new CardboardXRWebView(url);
+            m_Web = new CardboardXRWebView(url, gameObject.name);
             m_Page.texture = m_Web.Texture;
             if (placeholder != null)
                 Destroy(placeholder);
-#if !UNITY_IOS || UNITY_EDITOR
-            m_Status?.Invoke("Browser runs on iPhone; page controls are ready");
+#if UNITY_IOS && !UNITY_EDITOR
+            if (!m_Web.IsAvailable)
+                m_Status?.Invoke("WebKit could not start this browser window");
+#else
+            m_Status?.Invoke("Live web pages require an iPhone build");
 #endif
         }
 
@@ -250,7 +295,7 @@ namespace CardboardXR.Demos.Browser
             if (m_Web == null)
                 return;
             m_Web.Tick();
-            if (m_Address != null && !m_Address.isFocused && !string.IsNullOrEmpty(m_Web.Url) && m_Address.text != m_Web.Url)
+            if (m_Address != null && !string.IsNullOrEmpty(m_Web.Url) && m_Address.text != m_Web.Url)
                 m_Address.text = m_Web.Url;
         }
 
@@ -273,13 +318,54 @@ namespace CardboardXR.Demos.Browser
             m_Status?.Invoke("Link opened");
         }
 
-        void LoadAddress()
+        void OpenAddressPrompt()
         {
-            if (m_Web == null || m_Address == null)
+            if (m_Web == null)
                 return;
-            m_Web.Load(m_Address.text);
+            m_Web.PromptAddress();
+            m_Status?.Invoke("Enter a website address with the phone keyboard");
+        }
+
+        public void OnAddressSubmitted(string url)
+        {
+            if (m_Web == null || string.IsNullOrWhiteSpace(url))
+                return;
+            m_Web.Load(url);
+            m_Address.text = m_Web.Url;
             m_Status?.Invoke("Loading page…");
         }
+
+        public void OnBrowserUrlChanged(string url)
+        {
+            if (m_Web == null || string.IsNullOrWhiteSpace(url))
+                return;
+            m_Web.SetCurrentUrl(url);
+            if (m_Address != null)
+                m_Address.text = m_Web.Url;
+        }
+
+        public void OnBrowserStatus(string status) => m_Status?.Invoke(status);
+
+        public void BeginResize(Vector3 handPoint)
+        {
+            var local = transform.InverseTransformPoint(handPoint);
+            m_ResizeStartDistance = Mathf.Max(0.08f, new Vector2(local.x, local.y).magnitude);
+            m_ResizeStartScale = m_SizeScale;
+        }
+
+        public void Resize(Vector3 handPoint)
+        {
+            var local = transform.InverseTransformPoint(handPoint);
+            var distance = new Vector2(local.x, local.y).magnitude;
+            m_SizeScale = Mathf.Clamp(m_ResizeStartScale * distance / m_ResizeStartDistance, 0.65f, 1.8f);
+            m_Root.localScale = m_BaseCanvasScale * m_SizeScale;
+            var metersPerDp = m_Root.GetComponent<M3Canvas>().Meters(1f);
+            m_GrabCollider.center = new Vector3(0f, 188f * metersPerDp * m_SizeScale, 0.04f * m_SizeScale);
+            m_GrabCollider.size = new Vector3(k_Width * metersPerDp * m_SizeScale,
+                M3.k_ButtonHeight * metersPerDp * m_SizeScale, 0.04f * m_SizeScale);
+        }
+
+        public void EndResize() { }
 
         public void Dispose()
         {

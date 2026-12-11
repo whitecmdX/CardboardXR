@@ -14,8 +14,8 @@ namespace ProjectBootstrap
         {
             Id = "browser",
             Title = "Spatial Browser",
-            Description = "Open several web pages as movable windows around you. Includes YouTube.",
-            Tagline = "Browse the web in movable windows",
+            Description = "Open web pages and YouTube in movable, resizable windows. Type a web address with the phone keyboard.",
+            Tagline = "Move and resize browser windows",
             Icon = "language",
             Tint = new Color(0.12f, 0.38f, 0.48f),
             Requirements = new DemoRequirements { SixDof = Need.On, Passthrough = Need.Off, Hands = Need.On },

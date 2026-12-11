@@ -12,9 +12,10 @@ namespace CardboardXR.Demos.Browser
         public const int Height = 540;
 
 #if UNITY_IOS && !UNITY_EDITOR
-        [DllImport("__Internal")] static extern int CBWebViewCreate(int width, int height, string url);
+        [DllImport("__Internal")] static extern int CBWebViewCreate(int width, int height, string url, string unityObjectName);
         [DllImport("__Internal")] static extern void CBWebViewDestroy(int handle);
         [DllImport("__Internal")] static extern void CBWebViewLoad(int handle, string url);
+        [DllImport("__Internal")] static extern void CBWebViewPromptAddress(int handle, string currentUrl);
         [DllImport("__Internal")] static extern void CBWebViewBack(int handle);
         [DllImport("__Internal")] static extern void CBWebViewForward(int handle);
         [DllImport("__Internal")] static extern void CBWebViewReload(int handle);
@@ -23,16 +24,18 @@ namespace CardboardXR.Demos.Browser
         [DllImport("__Internal")] static extern void CBWebViewRequestSnapshot(int handle);
         [DllImport("__Internal")] static extern int CBWebViewSnapshotVersion(int handle);
         [DllImport("__Internal")] static extern IntPtr CBWebViewSnapshotBytes(int handle);
+        [DllImport("__Internal")] static extern int CBWebViewIsLoaded(int handle);
 #endif
 
         int m_Handle;
         int m_Version = -1;
         float m_NextSnapshot;
         public Texture2D Texture { get; }
+        public bool IsAvailable => m_Handle != 0;
         public string Url { get; private set; }
         public event Action Changed;
 
-        public CardboardXRWebView(string initialUrl)
+        public CardboardXRWebView(string initialUrl, string unityObjectName)
         {
             Url = NormalizeUrl(initialUrl);
             Texture = new Texture2D(Width, Height, TextureFormat.RGBA32, false, false)
@@ -42,7 +45,7 @@ namespace CardboardXR.Demos.Browser
                 wrapMode = TextureWrapMode.Clamp,
             };
 #if UNITY_IOS && !UNITY_EDITOR
-            m_Handle = CBWebViewCreate(Width, Height, Url);
+            m_Handle = CBWebViewCreate(Width, Height, Url, unityObjectName);
 #endif
         }
 
@@ -54,6 +57,16 @@ namespace CardboardXR.Demos.Browser
                 CBWebViewLoad(m_Handle, Url);
 #endif
         }
+
+        public void PromptAddress()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0)
+                CBWebViewPromptAddress(m_Handle, Url);
+#endif
+        }
+
+        public void SetCurrentUrl(string url) => Url = NormalizeUrl(url);
 
         public void Back()
         {
@@ -93,7 +106,7 @@ namespace CardboardXR.Demos.Browser
         public void Tick()
         {
 #if UNITY_IOS && !UNITY_EDITOR
-            if (m_Handle == 0 || Time.unscaledTime < m_NextSnapshot)
+            if (m_Handle == 0 || Time.unscaledTime < m_NextSnapshot || CBWebViewIsLoaded(m_Handle) == 0)
                 return;
             m_NextSnapshot = Time.unscaledTime + 0.35f;
             var version = CBWebViewSnapshotVersion(m_Handle);
@@ -127,13 +140,15 @@ namespace CardboardXR.Demos.Browser
 
         static string NormalizeUrl(string value)
         {
-            var url = string.IsNullOrWhiteSpace(value) ? "https://www.youtube.com" : value.Trim();
-            if (!url.Contains("://"))
-                url = "https://" + url;
-            if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
-                !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-                url = "https://www.google.com/search?q=" + Uri.EscapeDataString(value.Trim());
-            return url;
+            var input = string.IsNullOrWhiteSpace(value) ? "https://www.youtube.com" : value.Trim();
+            if (input.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                input.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                return input;
+
+            // Treat a phrase or a single word as a search; add HTTPS to host-like input.
+            if (input.IndexOfAny(new[] { ' ', '\t', '\r', '\n' }) >= 0 || !input.Contains("."))
+                return "https://www.google.com/search?q=" + Uri.EscapeDataString(input);
+            return "https://" + input;
         }
     }
 }
