@@ -41,6 +41,8 @@ jobs:
           unityVersion: 6000.6.8f1
           targetPlatform: iOS
           buildMethod: ProjectBootstrap.StereoBuilder.BuildIos
+          # Send Unity's compiler diagnostics to the Actions log so failed script builds are debuggable.
+          customParameters: -logFile -
           allowDirtyBuild: true
 
       # A build without ARKit still compiles and runs, just with no AR, so fail loudly here.
