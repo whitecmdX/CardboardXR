@@ -16,11 +16,12 @@ struct CBWebViewState {
     int version;
     bool snapshotPending;
     bool loaded;
+    int snapshotAttempts;
     std::vector<uint8_t> rgba;
 
     CBWebViewState(WKWebView *view, int w, int h)
         : webView(view), navigationDelegate(nil), unityObjectName(nil), width(w), height(h), version(0),
-          snapshotPending(false), loaded(false), rgba((size_t)w * h * 4, 0) {}
+          snapshotPending(false), loaded(false), snapshotAttempts(0), rgba((size_t)w * h * 4, 0) {}
 };
 
 static std::unordered_map<int, CBWebViewState *> s_Views;
@@ -51,6 +52,7 @@ static void NotifyUnity(CBWebViewState *state, const char *method, NSString *mes
     CBWebViewState *state = ViewFor(self.handle);
     if (state) {
         state->loaded = false;
+        state->snapshotAttempts = 0;
         NotifyUnity(state, "OnBrowserStatus", @"Loading page…");
     }
 }
@@ -93,7 +95,6 @@ extern "C" int CBWebViewCreate(int width, int height, const char *url, const cha
         WKWebView *webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, width, height)
                                                 configuration:configuration];
         webView.opaque = YES;
-        webView.alpha = 0.001;
         webView.userInteractionEnabled = NO;
         webView.backgroundColor = UIColor.whiteColor;
         webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
@@ -104,7 +105,11 @@ extern "C" int CBWebViewCreate(int width, int height, const char *url, const cha
             NSLog(@"[Browser] Unity render view was unavailable");
             return;
         }
-        [unity addSubview:webView];
+        // Keep the web view in the layer tree at full visibility, but behind Unity's opaque render
+        // view: since iOS 17 snapshotting a web view hidden with alpha 0 returns only its background
+        // colour, while a view that is merely covered still paints and snapshots correctly.
+        UIView *host = unity.superview ?: unity;
+        [host insertSubview:webView atIndex:0];
         CBWebViewState *state = new CBWebViewState(webView, width, height);
         state->unityObjectName = unityObjectName ? [NSString stringWithUTF8String:unityObjectName] : @"";
         handle = s_NextHandle++;
@@ -210,6 +215,20 @@ extern "C" void CBWebViewScroll(int handle, float amount) {
     if ([NSThread isMainThread]) scroll(); else dispatch_async(dispatch_get_main_queue(), scroll);
 }
 
+// True when every sampled pixel is the same colour, which for a freshly loaded page means WebKit
+// has not painted any content into the view yet (only the white background shows).
+static bool SnapshotIsUniform(const std::vector<uint8_t> &rgba) {
+    if (rgba.size() < 8) return true;
+    const size_t pixels = rgba.size() / 4;
+    const size_t step = pixels / 512 + 1;
+    const uint8_t *base = rgba.data();
+    for (size_t i = step; i < pixels; i += step) {
+        const uint8_t *p = rgba.data() + i * 4;
+        if (p[0] != base[0] || p[1] != base[1] || p[2] != base[2]) return false;
+    }
+    return true;
+}
+
 extern "C" void CBWebViewRequestSnapshot(int handle) {
     void (^snapshot)(void) = ^{
         CBWebViewState *state = ViewFor(handle);
@@ -217,7 +236,6 @@ extern "C" void CBWebViewRequestSnapshot(int handle) {
         state->snapshotPending = true;
         WKSnapshotConfiguration *config = [[WKSnapshotConfiguration alloc] init];
         config.rect = CGRectMake(0, 0, state->width, state->height);
-        config.afterScreenUpdates = YES;
         [state->webView takeSnapshotWithConfiguration:config completionHandler:^(UIImage *image, NSError *error) {
             CBWebViewState *current = ViewFor(handle);
             if (!current) return;
@@ -241,9 +259,20 @@ extern "C" void CBWebViewRequestSnapshot(int handle) {
                 CGContextScaleCTM(context, 1, -1);
                 CGContextDrawImage(context, CGRectMake(0, 0, w, h), cg);
                 CGContextRelease(context);
-                current->rgba.swap(buffer);
-                current->version++;
-                NotifyUnity(current, "OnBrowserStatus", @"Page visible");
+                if (!SnapshotIsUniform(buffer) || current->snapshotAttempts >= 5) {
+                    if (current->snapshotAttempts > 0)
+                        NSLog(@"[Browser] Page painted after %d blank snapshots", current->snapshotAttempts);
+                    current->snapshotAttempts = 0;
+                    current->rgba.swap(buffer);
+                    current->version++;
+                    NotifyUnity(current, "OnBrowserStatus", @"Page visible");
+                } else {
+                    // The load finished before WebKit painted a frame; give it a moment and try again.
+                    current->snapshotAttempts++;
+                    NotifyUnity(current, "OnBrowserStatus", @"Waiting for the page to paint…");
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{ CBWebViewRequestSnapshot(handle); });
+                }
             } else {
                 NotifyUnity(current, "OnBrowserStatus", @"Could not create the page image buffer");
             }

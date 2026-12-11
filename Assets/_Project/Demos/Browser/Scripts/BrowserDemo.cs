@@ -20,7 +20,7 @@ namespace CardboardXR.Demos.Browser
         CoreServices m_Core;
         RectTransform m_Home;
         TMP_Text m_Status;
-        BrowserWindow m_ResizingWindow;
+        BrowserWindow m_RotatingWindow;
 
         public override void OnDemoEnter(CoreServices core)
         {
@@ -50,13 +50,13 @@ namespace CardboardXR.Demos.Browser
                 return true;
             }
 
-            var resizeHandle = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserResizeHandle>() : null;
-            if (source == PinchSource.Hand && resizeHandle != null)
+            var rotateHandle = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserRotateHandle>() : null;
+            if (source == PinchSource.Hand && rotateHandle != null)
             {
-                m_ResizingWindow = resizeHandle.GetComponentInParent<BrowserWindow>();
-                if (m_ResizingWindow != null)
+                m_RotatingWindow = rotateHandle.GetComponentInParent<BrowserWindow>();
+                if (m_RotatingWindow != null)
                 {
-                    m_ResizingWindow.BeginResize(m_Core.HandTracker.PinchPoint);
+                    m_RotatingWindow.BeginRotate(m_Core.HandTracker.PinchPoint);
                     return true;
                 }
             }
@@ -77,15 +77,15 @@ namespace CardboardXR.Demos.Browser
 
         public void EndPinch()
         {
-            m_ResizingWindow?.EndResize();
-            m_ResizingWindow = null;
+            m_RotatingWindow?.EndRotate();
+            m_RotatingWindow = null;
         }
 
         void BuildHome()
         {
             m_Home = WorldUi.Panel("Browser Home", transform, new Vector2(500f, 150f), k_WindowDistance);
             M3.Text("Title", m_Home, "Spatial Browser", M3Theme.Type.TitleLarge, new Vector2(0f, 42f), new Vector2(430f, 36f));
-            M3.Text("Instructions", m_Home, "Open windows, then grab their top bars to move them. Look at a page and pinch to follow a link.",
+            M3.Text("Instructions", m_Home, "Grab a top bar to move a window; pinch its top-left corner and drag to turn it; look at a page and pinch to follow a link.",
                 M3Theme.Type.BodyMedium, new Vector2(0f, -2f), new Vector2(440f, 48f));
             m_Status = M3.Text("Status", m_Home, "One window open", M3Theme.Type.LabelLarge, new Vector2(-130f, -48f),
                 new Vector2(230f, 28f), M3Theme.OnSurfaceVariant);
@@ -142,12 +142,12 @@ namespace CardboardXR.Demos.Browser
             for (var i = 0; i < m_Windows.Count; i++)
                 m_Windows[i].Tick();
 
-            if (m_ResizingWindow == null)
+            if (m_RotatingWindow == null)
                 return;
             if (!m_Core.HandRig.IsPinching || !m_Core.HandTracker.IsTracking)
                 EndPinch();
             else
-                m_ResizingWindow.Resize(m_Core.HandTracker.PinchPoint);
+                m_RotatingWindow.Rotate(m_Core.HandTracker.PinchPoint);
         }
     }
 
@@ -163,7 +163,7 @@ namespace CardboardXR.Demos.Browser
         public void OnPointerClick(PointerEventData eventData) => Invoke();
     }
 
-    sealed class BrowserResizeHandle : MonoBehaviour { }
+    sealed class BrowserRotateHandle : MonoBehaviour { }
 
     sealed class BrowserWindow : MonoBehaviour
     {
@@ -175,10 +175,7 @@ namespace CardboardXR.Demos.Browser
         RawImage m_Page;
         RectTransform m_Root;
         BoxCollider m_GrabCollider;
-        Vector3 m_BaseCanvasScale;
-        float m_SizeScale = 1f;
-        float m_ResizeStartDistance;
-        float m_ResizeStartScale;
+        float m_LastFingerAngle;
         System.Action<BrowserWindow> m_Close;
         System.Action<string> m_Status;
         bool m_Disposed;
@@ -221,21 +218,22 @@ namespace CardboardXR.Demos.Browser
             m_Page.uvRect = new Rect(0f, 1f, 1f, -1f);
             m_Page.texture = PlaceholderTexture();
             ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-275f, -224f), () => m_Web.Scroll(-380f), 48f);
-            M3.Text("Hint", m_Root, "Pinch links · drag top bar · pinch lower-right to resize", M3Theme.Type.LabelLarge,
+            M3.Text("Hint", m_Root, "Pinch links · drag top bar to move · pinch top-left corner to turn", M3Theme.Type.LabelLarge,
                 new Vector2(-5f, -224f), new Vector2(380f, 26f), M3Theme.OnSurfaceVariant);
             ActionButton("Scroll down", m_Root, "keyboard_arrow_down", new Vector2(222f, -224f), () => m_Web.Scroll(380f), 48f);
 
-            var resize = M3.Surface("Resize handle", m_Root, new Vector2(282f, -224f), new Vector2(44f, 44f),
-                M3Theme.SurfaceContainerHighest, M3Theme.k_ShapeSmall, raycastTarget: true);
-            resize.gameObject.AddComponent<BrowserResizeHandle>();
-            M3.Icon("Resize icon", m_Root, "open_in_full", 24f, new Vector2(282f, -224f), M3Theme.OnSurface);
+            // A pinch target in the panel's top-left corner: pinch it and the window yaws to follow
+            // the finger, so a window moved overhead can be turned to face you again.
+            var rotate = M3.Surface("Rotate handle", m_Root, new Vector2(-297f, 230f), new Vector2(40f, 40f),
+                M3Theme.SurfaceContainerHighest, M3Theme.k_ShapeFull, raycastTarget: true);
+            rotate.gameObject.AddComponent<BrowserRotateHandle>();
+            M3.Icon("Rotate icon", m_Root, "360", 20f, new Vector2(-297f, 230f), M3Theme.OnSurface);
 
             var body = gameObject.AddComponent<Rigidbody>();
             body.isKinematic = true;
             body.useGravity = false;
             m_GrabCollider = gameObject.AddComponent<BoxCollider>();
             var metersPerDp = m_Root.GetComponent<M3Canvas>().Meters(1f);
-            m_BaseCanvasScale = m_Root.localScale;
             // Keep the physical grab zone behind the UI plane so it cannot intercept gaze clicks.
             m_GrabCollider.center = new Vector3(0f, 188f * metersPerDp, 0.04f);
             m_GrabCollider.size = new Vector3(k_Width * metersPerDp, M3.k_ButtonHeight * metersPerDp, 0.04f);
@@ -346,26 +344,33 @@ namespace CardboardXR.Demos.Browser
 
         public void OnBrowserStatus(string status) => m_Status?.Invoke(status);
 
-        public void BeginResize(Vector3 handPoint)
+        public void BeginRotate(Vector3 handPoint)
         {
-            var local = transform.InverseTransformPoint(handPoint);
-            m_ResizeStartDistance = Mathf.Max(0.08f, new Vector2(local.x, local.y).magnitude);
-            m_ResizeStartScale = m_SizeScale;
+            m_LastFingerAngle = FingerAngle(handPoint);
         }
 
-        public void Resize(Vector3 handPoint)
+        public void Rotate(Vector3 handPoint)
         {
-            var local = transform.InverseTransformPoint(handPoint);
-            var distance = new Vector2(local.x, local.y).magnitude;
-            m_SizeScale = Mathf.Clamp(m_ResizeStartScale * distance / m_ResizeStartDistance, 0.65f, 1.8f);
-            m_Root.localScale = m_BaseCanvasScale * m_SizeScale;
-            var metersPerDp = m_Root.GetComponent<M3Canvas>().Meters(1f);
-            m_GrabCollider.center = new Vector3(0f, 188f * metersPerDp * m_SizeScale, 0.04f * m_SizeScale);
-            m_GrabCollider.size = new Vector3(k_Width * metersPerDp * m_SizeScale,
-                M3.k_ButtonHeight * metersPerDp * m_SizeScale, 0.04f * m_SizeScale);
+            // The pinched corner chases the finger's angle around the window's centre, so dragging
+            // the finger left or right yaws the window; it stays upright, turning around world up.
+            var angle = FingerAngle(handPoint);
+            var delta = Mathf.Repeat(angle - m_LastFingerAngle + 180f, 360f) - 180f;
+            m_LastFingerAngle = angle;
+            delta = Mathf.Clamp(delta, -8f, 8f);
+            if (Mathf.Abs(delta) < 0.01f)
+                return;
+            transform.Rotate(0f, delta, 0f, Space.World);
         }
 
-        public void EndResize() { }
+        public void EndRotate() { }
+
+        float FingerAngle(Vector3 handPoint)
+        {
+            var offset = handPoint - transform.position;
+            offset.y = 0f;
+            // A pinch point straight above or below the centre has no angle; keep the last one.
+            return offset.sqrMagnitude < 0.000025f ? m_LastFingerAngle : Mathf.Atan2(offset.x, offset.z) * Mathf.Rad2Deg;
+        }
 
         public void Dispose()
         {
