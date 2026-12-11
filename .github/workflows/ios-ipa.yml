@@ -22,6 +22,17 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Pull Unity image with retries
+        run: |
+          image=unityci/editor:ubuntu-6000.6.8f1-ios-3
+          for attempt in 1 2 3 4 5; do
+            docker pull "$image" && exit 0
+            echo "Unity image pull failed (attempt $attempt/5); retrying shortly"
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not pull $image after five attempts"
+          exit 1
+
       # game-ci runs Unity in Docker and only passes its own env vars in, so write the version into
       # ProjectSettings directly. The checkout is thrown away after the run; the tag pattern above
       # guarantees three numbers.
