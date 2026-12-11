@@ -174,14 +174,14 @@ namespace CardboardXR.Demos.Browser
             M3.IconButton("Scroll down", m_Root, "keyboard_arrow_down", M3Button.Variant.Text, new Vector2(275f, -224f),
                 () => m_Web.Scroll(380f), 48f);
 
-            var body = root.AddComponent<Rigidbody>();
+            var body = gameObject.AddComponent<Rigidbody>();
             body.isKinematic = true;
             body.useGravity = false;
-            var collider = root.AddComponent<BoxCollider>();
+            var collider = gameObject.AddComponent<BoxCollider>();
             var metersPerDp = m_Root.GetComponent<M3Canvas>().Meters(1f);
             collider.center = new Vector3(0f, 188f * metersPerDp, 0f);
             collider.size = new Vector3(k_Width * metersPerDp, M3.k_ButtonHeight * metersPerDp, 0.04f);
-            var grab = root.AddComponent<XRGrabInteractable>();
+            var grab = gameObject.AddComponent<XRGrabInteractable>();
             grab.movementType = XRGrabInteractable.MovementType.Instantaneous;
             grab.trackPosition = true;
             grab.trackRotation = false;
