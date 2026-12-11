@@ -1,0 +1,22 @@
+{
+    "name": "CardboardXR.Demos.Browser",
+    "rootNamespace": "CardboardXR.Demos.Browser",
+    "references": [
+        "CardboardXR.Demos",
+        "CardboardXR.Hands",
+        "CardboardXR.Interaction",
+        "UnityEngine.UI",
+        "Unity.XR.Interaction.Toolkit",
+        "CardboardXR.UI",
+        "Unity.TextMeshPro"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

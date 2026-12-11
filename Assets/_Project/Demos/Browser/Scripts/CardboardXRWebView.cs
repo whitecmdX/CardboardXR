@@ -1,0 +1,139 @@
+using System;
+using System.Runtime.InteropServices;
+using UnityEngine;
+
+namespace CardboardXR.Demos.Browser
+{
+    // Small iOS WKWebView bridge. Web content is snapshotted into a Unity texture so each page can be
+    // a real, movable world-space surface. WebKit remains platform-native; other platforms show a hint.
+    sealed class CardboardXRWebView : IDisposable
+    {
+        public const int Width = 960;
+        public const int Height = 540;
+
+#if UNITY_IOS && !UNITY_EDITOR
+        [DllImport("__Internal")] static extern int CBWebViewCreate(int width, int height, string url);
+        [DllImport("__Internal")] static extern void CBWebViewDestroy(int handle);
+        [DllImport("__Internal")] static extern void CBWebViewLoad(int handle, string url);
+        [DllImport("__Internal")] static extern void CBWebViewBack(int handle);
+        [DllImport("__Internal")] static extern void CBWebViewForward(int handle);
+        [DllImport("__Internal")] static extern void CBWebViewReload(int handle);
+        [DllImport("__Internal")] static extern void CBWebViewTap(int handle, float x, float y);
+        [DllImport("__Internal")] static extern void CBWebViewScroll(int handle, float amount);
+        [DllImport("__Internal")] static extern void CBWebViewRequestSnapshot(int handle);
+        [DllImport("__Internal")] static extern int CBWebViewSnapshotVersion(int handle);
+        [DllImport("__Internal")] static extern IntPtr CBWebViewSnapshotBytes(int handle);
+#endif
+
+        int m_Handle;
+        int m_Version = -1;
+        float m_NextSnapshot;
+        public Texture2D Texture { get; }
+        public string Url { get; private set; }
+        public event Action Changed;
+
+        public CardboardXRWebView(string initialUrl)
+        {
+            Url = NormalizeUrl(initialUrl);
+            Texture = new Texture2D(Width, Height, TextureFormat.RGBA32, false, false)
+            {
+                name = "Browser page",
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+            };
+#if UNITY_IOS && !UNITY_EDITOR
+            m_Handle = CBWebViewCreate(Width, Height, Url);
+#endif
+        }
+
+        public void Load(string url)
+        {
+            Url = NormalizeUrl(url);
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0)
+                CBWebViewLoad(m_Handle, Url);
+#endif
+        }
+
+        public void Back()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0) CBWebViewBack(m_Handle);
+#endif
+        }
+
+        public void Forward()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0) CBWebViewForward(m_Handle);
+#endif
+        }
+
+        public void Reload()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0) CBWebViewReload(m_Handle);
+#endif
+        }
+
+        public void Tap(float u, float v)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0) CBWebViewTap(m_Handle, Mathf.Clamp01(u) * Width, (1f - Mathf.Clamp01(v)) * Height);
+#endif
+        }
+
+        public void Scroll(float amount)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0) CBWebViewScroll(m_Handle, amount);
+#endif
+        }
+
+        public void Tick()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle == 0 || Time.unscaledTime < m_NextSnapshot)
+                return;
+            m_NextSnapshot = Time.unscaledTime + 0.35f;
+            var version = CBWebViewSnapshotVersion(m_Handle);
+            if (version <= 0 || version == m_Version)
+            {
+                CBWebViewRequestSnapshot(m_Handle);
+                return;
+            }
+            var pixels = CBWebViewSnapshotBytes(m_Handle);
+            if (pixels == IntPtr.Zero)
+                return;
+            Texture.LoadRawTextureData(pixels, Width * Height * 4);
+            Texture.Apply(false, false);
+            m_Version = version;
+            Changed?.Invoke();
+#endif
+        }
+
+        public void Dispose()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0)
+            {
+                CBWebViewDestroy(m_Handle);
+                m_Handle = 0;
+            }
+#endif
+            if (Texture != null)
+                UnityEngine.Object.Destroy(Texture);
+        }
+
+        static string NormalizeUrl(string value)
+        {
+            var url = string.IsNullOrWhiteSpace(value) ? "https://www.youtube.com" : value.Trim();
+            if (!url.Contains("://"))
+                url = "https://" + url;
+            if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+                !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                url = "https://www.google.com/search?q=" + Uri.EscapeDataString(value.Trim());
+            return url;
+        }
+    }
+}
