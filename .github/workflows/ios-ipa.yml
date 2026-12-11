@@ -94,7 +94,7 @@ jobs:
 
   ipa:
     needs: unity-export
-    runs-on: macos-15
+    runs-on: macos-15-intel
     permissions:
       contents: write  # needed to add the .ipa to the release
     steps:
