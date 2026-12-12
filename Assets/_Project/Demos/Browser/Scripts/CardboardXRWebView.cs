@@ -21,6 +21,7 @@ namespace CardboardXR.Demos.Browser
         [DllImport("__Internal")] static extern void CBWebViewReload(int handle);
         [DllImport("__Internal")] static extern void CBWebViewPointer(int handle, float x, float y, int phase);
         [DllImport("__Internal")] static extern void CBWebViewPromptText(int handle);
+        [DllImport("__Internal")] static extern void CBWebViewResolveVideo(int handle, string videoId);
         [DllImport("__Internal")] static extern void CBWebViewScroll(int handle, float amount);
         [DllImport("__Internal")] static extern void CBWebViewRequestSnapshot(int handle);
         [DllImport("__Internal")] static extern int CBWebViewSnapshotVersion(int handle);
@@ -73,6 +74,16 @@ namespace CardboardXR.Demos.Browser
 #if UNITY_IOS && !UNITY_EDITOR
             if (m_Handle != 0)
                 CBWebViewPromptText(m_Handle);
+#endif
+        }
+
+        // Asks the page itself to resolve a YouTube video into stream URLs; the results arrive as
+        // OnVideoResolved / OnVideoFailed on the BrowserWindow.
+        public void ResolveVideo(string videoId)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0)
+                CBWebViewResolveVideo(m_Handle, videoId);
 #endif
         }
 

@@ -30,6 +30,7 @@ static int s_NextHandle = 1;
 
 extern "C" void CBWebViewRequestSnapshot(int handle);
 static void CBWebViewInjectText(int handle, NSString *value, BOOL password);
+extern "C" void CBWebViewResolveVideo(int handle, const char *videoId);
 
 static CBWebViewState *ViewFor(int handle) {
     auto found = s_Views.find(handle);
@@ -52,8 +53,27 @@ static void NotifyUnity(CBWebViewState *state, const char *method, NSString *mes
 @implementation CBScriptHandler
 - (void)userContentController:(WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message {
-    if ([message.body isKindOfClass:[NSString class]] && [message.body isEqualToString:@"field"])
+    if (![message.body isKindOfClass:[NSString class]])
+        return;
+    if ([message.body isEqualToString:@"field"]) {
         NotifyUnity(ViewFor(self.handle), "OnFieldTapped", @"");
+        return;
+    }
+    // The page's fetch() has a real Safari TLS fingerprint, so stream resolution that Unity's own
+    // requests (which some CDNs fingerprint-block) cannot do, it can.
+    if (![message.body hasPrefix:@"{"])
+        return;
+    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:[message.body dataUsingEncoding:NSUTF8StringEncoding]
+                                                         options:0 error:nil];
+    if (![json isKindOfClass:[NSDictionary class]])
+        return;
+    if ([json[@"t"] isEqualToString:@"video"]) {
+        NSString *joined = [json[@"urls"] componentsJoinedByString:@"
+"];
+        NotifyUnity(ViewFor(self.handle), "OnVideoResolved", joined);
+    } else if ([json[@"t"] isEqualToString:@"video-fail"]) {
+        NotifyUnity(ViewFor(self.handle), "OnVideoFailed", @"");
+    }
 }
 @end
 
@@ -181,6 +201,49 @@ extern "C" void CBWebViewPromptAddress(int handle, const char *currentUrl) {
         [presenter presentViewController:alert animated:YES completion:nil];
     };
     if ([NSThread isMainThread]) prompt(); else dispatch_async(dispatch_get_main_queue(), prompt);
+}
+
+// Resolves a YouTube video into playable stream URLs by fetching inside the page, where the
+// request looks exactly like the browser's own and no CDN can fingerprint-block it. The URLs come
+// back through the script message handler.
+extern "C" void CBWebViewResolveVideo(int handle, const char *videoId) {
+    void (^resolve)(void) = ^{
+        CBWebViewState *state = ViewFor(handle);
+        if (!state) return;
+        NSMutableCharacterSet *allowed = [NSMutableCharacterSet alphanumericCharacterSet];
+        [allowed addCharactersInString:@"-_"];
+        NSString *vid = [[NSString stringWithUTF8String:videoId ?: ""]
+            stringByTrimmingCharactersInSet:[allowed invertedSet]];
+        if (!vid.length) return;
+        NSData *apisJson = [NSJSONSerialization dataWithJSONObject:@[
+            @"https://api.piped.private.coffee",
+            @"https://pipedapi.kavin.rocks",
+            @"https://pipedapi.reallyaweso.me",
+            @"https://pipedapi.drgns.space",
+            @"https://piped-api.lunar.icu",
+        ] options:0 error:nil];
+        NSString *apis = apisJson.length ? [[NSString alloc] initWithData:apisJson encoding:NSUTF8StringEncoding] : @"[]";
+        NSString *script = [NSString stringWithFormat:
+            @"(async()=>{"
+             "const apis=%@;"
+             "for(const api of apis){"
+             "try{"
+             "const r=await fetch(api+'/streams/%@');"
+             "if(!r.ok)continue;"
+             "const d=await r.json();"
+             "const muxed=(d.videoStreams||[]).filter(s=>s&&!s.videoOnly&&s.url)"
+             ".map(s=>({u:s.url,q:parseInt(s.quality)||0}));"
+             "muxed.sort((a,b)=>b.q-a.q);"
+             "const urls=muxed.map(m=>m.u);"
+             "if(d.hls)urls.push(d.hls);"
+             "if(urls.length){window.webkit.messageHandlers.cb.postMessage(JSON.stringify({t:'video',urls:urls}));return;}"
+             "}catch(e){}"
+             "}"
+             "window.webkit.messageHandlers.cb.postMessage(JSON.stringify({t:'video-fail'}));"
+             "})()", apis, vid];
+        [state->webView evaluateJavaScript:script completionHandler:nil];
+    };
+    if ([NSThread isMainThread]) resolve(); else dispatch_async(dispatch_get_main_queue(), resolve);
 }
 
 extern "C" void CBWebViewDestroy(int handle) {

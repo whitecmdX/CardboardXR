@@ -580,7 +580,41 @@ namespace CardboardXR.Demos.Browser
                 PlayVideo(url.Trim(), url);
             }
             else
-                m_Resolve = StartCoroutine(ResolveYouTube(id, url));
+            {
+                // Resolve inside the page first (its requests look like the browser's own, which
+                // CDNs don't block); the plain HTTP resolver only runs if that fails.
+                SetStatus("Finding the video stream…");
+                m_Web.ResolveVideo(id);
+            }
+        }
+
+        // The page's fetch() found playable stream URLs.
+        public void OnVideoResolved(string urls)
+        {
+            if (m_CurrentVideoUrl == null || string.IsNullOrWhiteSpace(urls))
+                return;
+            var list = new List<string>();
+            foreach (var u in urls.Split('\n'))
+                if (!string.IsNullOrWhiteSpace(u))
+                    list.Add(u.Trim());
+            if (list.Count == 0)
+            {
+                OnVideoFailed();
+                return;
+            }
+            m_PendingStreams = list;
+            m_StreamIndex = 0;
+            PlayVideo(list[0], m_CurrentVideoUrl);
+        }
+
+        // The page's fetch() came up empty; fall back to Unity's own HTTP resolver.
+        public void OnVideoFailed()
+        {
+            if (m_CurrentVideoUrl == null)
+                return;
+            var id = YouTubeVideoId(m_CurrentVideoUrl);
+            if (id != null)
+                m_Resolve = StartCoroutine(ResolveYouTube(id, m_CurrentVideoUrl));
         }
 
         IEnumerator ResolveYouTube(string id, string pageUrl)
