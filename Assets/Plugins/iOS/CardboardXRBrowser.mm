@@ -68,8 +68,7 @@ static void NotifyUnity(CBWebViewState *state, const char *method, NSString *mes
     if (![json isKindOfClass:[NSDictionary class]])
         return;
     if ([json[@"t"] isEqualToString:@"video"]) {
-        NSString *joined = [json[@"urls"] componentsJoinedByString:@"
-"];
+        NSString *joined = [json[@"urls"] componentsJoinedByString:@"\n"];
         NotifyUnity(ViewFor(self.handle), "OnVideoResolved", joined);
     } else if ([json[@"t"] isEqualToString:@"video-fail"]) {
         NotifyUnity(ViewFor(self.handle), "OnVideoFailed", @"");

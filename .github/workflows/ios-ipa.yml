@@ -119,7 +119,15 @@ jobs:
           xcodebuild -project Builds/iOS/Unity-iPhone.xcodeproj -scheme Unity-iPhone \
             -configuration Release -sdk iphoneos -archivePath build/CardboardXR.xcarchive \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            archive | tail -30
+            archive > /tmp/xcode.log 2>&1 || true
+            if ! grep -q '** ARCHIVE SUCCEEDED **' /tmp/xcode.log; then
+              echo '** ARCHIVE FAILED **'
+              grep -n 'error:' /tmp/xcode.log | head -40
+              sed -n '/The following build commands failed/,/^(2 failures)/p' /tmp/xcode.log
+              tail -30 /tmp/xcode.log
+              exit 1
+            fi
+            tail -30 /tmp/xcode.log
 
       - name: Package .ipa
         run: |
