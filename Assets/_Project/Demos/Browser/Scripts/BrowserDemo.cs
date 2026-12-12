@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using CardboardXR.Hands;
 using CardboardXR.Interaction;
 using CardboardXR.UI;
@@ -278,6 +279,9 @@ namespace CardboardXR.Demos.Browser
         RenderTexture m_VideoTexture;
         bool m_VideoMode;
         string m_CurrentVideoUrl;
+        float m_VideoStart;
+        List<string> m_PendingStreams;
+        int m_StreamIndex;
         Coroutine m_Resolve;
         System.Action<BrowserWindow> m_Close;
         System.Action<string> m_Status;
@@ -389,8 +393,16 @@ namespace CardboardXR.Demos.Browser
 
         public void Tick()
         {
-            if (m_Web == null || m_VideoMode)
+            if (m_Web == null)
                 return;
+            if (m_VideoMode)
+            {
+                // A stream that neither renders nor errors within fifteen seconds is dead; fall
+                // through to the next one instead of staring at a black window.
+                if (m_Video != null && m_Video.frame < 0 && Time.unscaledTime - m_VideoStart > 15f)
+                    TryNextStream();
+                return;
+            }
             m_Web.Tick();
             if (m_Address != null && !string.IsNullOrEmpty(m_Web.Url) && m_Address.text != m_Web.Url)
                 m_Address.text = m_Web.Url;
@@ -523,6 +535,8 @@ namespace CardboardXR.Demos.Browser
             if (id == null && !direct)
             {
                 m_CurrentVideoUrl = null;
+                m_PendingStreams = null;
+                m_StreamIndex = 0;
                 if (m_VideoMode || m_Resolve != null)
                     ExitVideoMode();
                 return;
@@ -536,7 +550,11 @@ namespace CardboardXR.Demos.Browser
             }
             m_CurrentVideoUrl = url;
             if (direct)
+            {
+                m_PendingStreams = null;
+                m_StreamIndex = 0;
                 PlayVideo(url.Trim(), url);
+            }
             else
                 m_Resolve = StartCoroutine(ResolveYouTube(id, url));
         }
@@ -544,29 +562,74 @@ namespace CardboardXR.Demos.Browser
         IEnumerator ResolveYouTube(string id, string pageUrl)
         {
             m_Status?.Invoke("Finding the video stream…");
-            string hls = null, muxed = null;
+
+            // Ask every instance at once; whichever answers first with something usable wins.
+            var requests = new List<UnityWebRequest>();
             foreach (var api in k_PipedApis)
             {
-                using var request = UnityWebRequest.Get($"{api}/streams/{id}");
-                request.timeout = 8;
-                yield return request.SendWebRequest();
-                if (request.result != UnityWebRequest.Result.Success)
-                    continue;
-                var streams = JsonUtility.FromJson<PipedStreams>(request.downloadHandler.text);
-                if (streams == null)
-                    continue;
-                hls = streams.hls;
-                if (!string.IsNullOrEmpty(hls))
-                    break;
-                muxed = BestMuxedStream(streams);
-                if (muxed != null)
-                    break;
+                var request = UnityWebRequest.Get($"{api}/streams/{id}");
+                request.timeout = 10;
+                requests.Add(request);
+                request.SendWebRequest();
             }
+            for (var i = 0; i < requests.Count; i++)
+                while (!requests[i].isDone)
+                    yield return null;
+
+            // Muxed streams (video with sound) first, best quality on top: they play on iOS more
+            // reliably than HLS playlists, which become the fallback.
+            var muxed = new List<(string url, int quality)>();
+            var playlists = new List<string>();
+            foreach (var request in requests)
+            {
+                if (request.result == UnityWebRequest.Result.Success &&
+                    JsonUtility.FromJson<PipedStreams>(request.downloadHandler.text) is { } streams)
+                {
+                    foreach (var stream in streams.videoStreams)
+                    {
+                        if (stream == null || stream.videoOnly || string.IsNullOrEmpty(stream.url))
+                            continue;
+                        var digits = new System.Text.StringBuilder();
+                        foreach (var c in stream.quality ?? "")
+                        {
+                            if (char.IsDigit(c)) digits.Append(c);
+                            else break;
+                        }
+                        if (int.TryParse(digits.ToString(), out var quality))
+                            muxed.Add((stream.url, quality));
+                    }
+                    if (!string.IsNullOrEmpty(streams.hls))
+                        playlists.Add(streams.hls);
+                }
+                request.Dispose();
+            }
+            requests.Clear();
+
+            m_PendingStreams = new List<string>();
+            foreach (var (url, _) in muxed.OrderByDescending(m => m.quality))
+                m_PendingStreams.Add(url);
+            m_PendingStreams.AddRange(playlists);
+
             m_Resolve = null;
-            if (!string.IsNullOrEmpty(hls) || muxed != null)
-                PlayVideo(!string.IsNullOrEmpty(hls) ? hls : muxed, pageUrl);
-            else
+            if (m_PendingStreams.Count == 0)
+            {
                 m_Status?.Invoke("Could not find a stream for this video");
+                yield break;
+            }
+            m_StreamIndex = 0;
+            PlayVideo(m_PendingStreams[0], pageUrl);
+        }
+
+        void TryNextStream()
+        {
+            if (m_PendingStreams == null || m_StreamIndex >= m_PendingStreams.Count - 1)
+            {
+                ExitVideoMode();
+                m_Status?.Invoke("Could not play this video — try another one");
+                return;
+            }
+            m_StreamIndex++;
+            PlayVideo(m_PendingStreams[m_StreamIndex], m_CurrentVideoUrl);
         }
 
         void PlayVideo(string url, string pageUrl)
@@ -584,6 +647,7 @@ namespace CardboardXR.Demos.Browser
             m_Video.skipOnDrop = true;
             m_Video.errorReceived += OnVideoError;
             m_VideoMode = true;
+            m_VideoStart = Time.unscaledTime;
             m_Page.texture = m_VideoTexture;
             m_Video.Play();
             m_Status?.Invoke("Playing video — pinch it to pause, Back returns to the page");
@@ -593,8 +657,8 @@ namespace CardboardXR.Demos.Browser
         {
             if (!m_VideoMode)
                 return;
-            ExitVideoMode();
-            m_Status?.Invoke("The video failed to play: " + message);
+            // One mirror failing shouldn't end the watch: fall through to the next stream.
+            TryNextStream();
         }
 
         public void ExitVideoMode()
@@ -633,29 +697,6 @@ namespace CardboardXR.Demos.Browser
             public string url;
             public string quality;
             public bool videoOnly;
-        }
-
-        // The best muxed (video with sound) stream, for instances that give no HLS playlist.
-        static string BestMuxedStream(PipedStreams streams)
-        {
-            string best = null;
-            var bestQuality = -1;
-            foreach (var stream in streams.videoStreams)
-            {
-                if (stream == null || stream.videoOnly || string.IsNullOrEmpty(stream.url))
-                    continue;
-                var digits = new System.Text.StringBuilder();
-                foreach (var c in stream.quality ?? "")
-                {
-                    if (char.IsDigit(c)) digits.Append(c);
-                    else break;
-                }
-                if (!int.TryParse(digits.ToString(), out var quality) || quality <= bestQuality)
-                    continue;
-                bestQuality = quality;
-                best = stream.url;
-            }
-            return best;
         }
 
         static string YouTubeVideoId(string url)
@@ -828,6 +869,7 @@ namespace CardboardXR.Demos.Browser
             if (m_Disposed)
                 return;
             m_Disposed = true;
+            m_PendingStreams = null;
             ExitVideoMode();
             m_Web?.Dispose();
             m_Web = null;
