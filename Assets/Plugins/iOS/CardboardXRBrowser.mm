@@ -194,15 +194,42 @@ extern "C" void CBWebViewReload(int handle) {
     if ([NSThread isMainThread]) go(); else dispatch_async(dispatch_get_main_queue(), go);
 }
 
-extern "C" void CBWebViewTap(int handle, float x, float y) {
-    void (^tap)(void) = ^{
+extern "C" void CBWebViewPointer(int handle, float x, float y, int phase) {
+    void (^pointer)(void) = ^{
         CBWebViewState *state = ViewFor(handle);
         if (!state) return;
+        // phase: 0 = press, 1 = drag while held, 2 = release. The pinch acts like a left mouse
+        // button over the page. Both touch and mouse event sequences are dispatched because sites
+        // listen to either; the touch target stays on the element the press began on, as real
+        // touches do. The events are untrusted, so they drive site JavaScript but not native
+        // scrolling (use the scroll buttons for that).
+        NSString *touchName = phase == 0 ? @"touchstart" : (phase == 1 ? @"touchmove" : @"touchend");
+        NSString *mouseName = phase == 0 ? @"mousedown" : (phase == 1 ? @"mousemove" : @"mouseup");
         NSString *script = [NSString stringWithFormat:
-            @"(()=>{const e=document.elementFromPoint(%0.1f,%0.1f);if(!e)return;const a=e.closest('a');if(a){location.href=a.href;return;}e.click();})()", x, y];
+            @"(()=>{"
+             "const x=%0.1f,y=%0.1f;"
+             "const el=document.elementFromPoint(x,y);"
+             "if(!el)return;"
+             "window.__cb=window.__cb||{};"
+             "if(p0)window.__cb.t=el;"
+             "const t=window.__cb.t||el;"
+             "try{"
+             "const touch=new Touch({identifier:1,target:t,clientX:x,clientY:y,screenX:x,screenY:y,"
+             "pageX:x+window.scrollX,pageY:y+window.scrollY,radiusX:2,radiusY:2,rotationAngle:0,force:1});"
+             "t.dispatchEvent(new TouchEvent('%@',{bubbles:true,cancelable:true,"
+             "touches:p2?[]:[touch],targetTouches:p2?[]:[touch],changedTouches:[touch]}));"
+             "}catch(e){}"
+             "try{"
+             "t.dispatchEvent(new MouseEvent('%@',{bubbles:true,cancelable:true,view:window,"
+             "clientX:x,clientY:y,screenX:x,screenY:y,button:0,buttons:%d}));"
+             "}catch(e){}"
+             "if(p2)window.__cb.t=null;"
+             "})()",
+            x, y, phase == 0 ? @"true" : @"false", touchName, phase == 2 ? @"true" : @"false",
+            mouseName, phase == 2 ? 0 : 1];
         [state->webView evaluateJavaScript:script completionHandler:nil];
     };
-    if ([NSThread isMainThread]) tap(); else dispatch_async(dispatch_get_main_queue(), tap);
+    if ([NSThread isMainThread]) pointer(); else dispatch_async(dispatch_get_main_queue(), pointer);
 }
 
 extern "C" void CBWebViewScroll(int handle, float amount) {

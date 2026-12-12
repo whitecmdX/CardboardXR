@@ -6,12 +6,13 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
-using UnityEngine.XR.Interaction.Toolkit.Interactables;
 
 namespace CardboardXR.Demos.Browser
 {
-    // Several movable browser windows in the room. Look at web content and pinch to follow links;
-    // grab a panel by its top bar to place it elsewhere. WebKit snapshots are updated at a gentle rate.
+    // Several movable browser windows in the room. The gaze dot is the cursor; a hand pinch is the
+    // left mouse button over a page: press to click, hold and drag to drag, open to release. Each
+    // window has three pinch buttons: the top one moves it, the left corners turn and resize it.
+    // WebKit snapshots are updated at a gentle rate.
     public class BrowserDemo : Demo, IPinchHandler
     {
         const int k_MaxWindows = 4;
@@ -20,6 +21,9 @@ namespace CardboardXR.Demos.Browser
         CoreServices m_Core;
         RectTransform m_Home;
         TMP_Text m_Status;
+        BrowserWindow m_PressingWindow;
+        BrowserWindow m_MovingWindow;
+        BrowserWindow m_ResizingWindow;
         BrowserWindow m_RotatingWindow;
 
         public override void OnDemoEnter(CoreServices core)
@@ -29,7 +33,7 @@ namespace CardboardXR.Demos.Browser
             PinchRouter.Handler = this;
             BuildHome();
             AddWindow("https://www.youtube.com", 0.72f, 0f);
-            Debug.Log("[Browser] Ready: grab a top bar to move a window; look at a page and pinch to open a link");
+            Debug.Log("[Browser] Ready: pinch a page to click and drag; use the window's corner buttons to move, turn, or resize it");
         }
 
         public override void OnDemoExit(CoreServices core)
@@ -50,24 +54,46 @@ namespace CardboardXR.Demos.Browser
                 return true;
             }
 
-            var rotateHandle = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserRotateHandle>() : null;
-            if (source == PinchSource.Hand && rotateHandle != null)
+            if (source == PinchSource.Hand)
             {
-                m_RotatingWindow = rotateHandle.GetComponentInParent<BrowserWindow>();
-                if (m_RotatingWindow != null)
+                var handleWindow = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserWindow>() : null;
+                if (handleWindow != null)
                 {
-                    m_RotatingWindow.BeginRotate(m_Core.HandTracker.PinchPoint);
-                    return true;
+                    if (gazeTarget.GetComponentInParent<BrowserMoveHandle>() != null)
+                    {
+                        m_MovingWindow = handleWindow;
+                        handleWindow.BeginMove(m_Core.HandTracker.PinchPoint, m_Core.Head);
+                        return true;
+                    }
+                    if (gazeTarget.GetComponentInParent<BrowserResizeHandle>() != null)
+                    {
+                        m_ResizingWindow = handleWindow;
+                        handleWindow.BeginResize(m_Core.HandTracker.PinchPoint);
+                        return true;
+                    }
+                    if (gazeTarget.GetComponentInParent<BrowserRotateHandle>() != null)
+                    {
+                        m_RotatingWindow = handleWindow;
+                        handleWindow.BeginRotate(m_Core.HandTracker.PinchPoint);
+                        return true;
+                    }
                 }
             }
-
-            if (source == PinchSource.Hand && m_Core.HandRig.HasGrabTarget)
-                return false;
 
             var window = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserWindow>() : null;
             if (window != null && window.Surface != null &&
                 (gazeTarget.transform == window.Surface || gazeTarget.transform.IsChildOf(window.Surface)))
             {
+                if (source == PinchSource.Hand)
+                {
+                    // The pinch is the mouse button: hold it on the page, drag while held.
+                    if (window.PressAt(m_Core.Gaze.transform))
+                    {
+                        m_PressingWindow = window;
+                        return true;
+                    }
+                    return false;
+                }
                 window.TapAt(m_Core.Gaze.transform);
                 return true;
             }
@@ -77,6 +103,12 @@ namespace CardboardXR.Demos.Browser
 
         public void EndPinch()
         {
+            m_PressingWindow?.Release();
+            m_PressingWindow = null;
+            m_MovingWindow?.EndMove();
+            m_MovingWindow = null;
+            m_ResizingWindow?.EndResize();
+            m_ResizingWindow = null;
             m_RotatingWindow?.EndRotate();
             m_RotatingWindow = null;
         }
@@ -85,7 +117,7 @@ namespace CardboardXR.Demos.Browser
         {
             m_Home = WorldUi.Panel("Browser Home", transform, new Vector2(500f, 150f), k_WindowDistance);
             M3.Text("Title", m_Home, "Spatial Browser", M3Theme.Type.TitleLarge, new Vector2(0f, 42f), new Vector2(430f, 36f));
-            M3.Text("Instructions", m_Home, "Grab a top bar to move a window; pinch its top-left corner and drag to turn it; look at a page and pinch to follow a link.",
+            M3.Text("Instructions", m_Home, "The gaze dot is your cursor; pinch to click and drag on a page. Use each window's top button to move it, and its left corners to turn and resize it.",
                 M3Theme.Type.BodyMedium, new Vector2(0f, -2f), new Vector2(440f, 48f));
             m_Status = M3.Text("Status", m_Home, "One window open", M3Theme.Type.LabelLarge, new Vector2(-130f, -48f),
                 new Vector2(230f, 28f), M3Theme.OnSurfaceVariant);
@@ -142,11 +174,20 @@ namespace CardboardXR.Demos.Browser
             for (var i = 0; i < m_Windows.Count; i++)
                 m_Windows[i].Tick();
 
-            if (m_RotatingWindow == null)
-                return;
-            if (!m_Core.HandRig.IsPinching || !m_Core.HandTracker.IsTracking)
+            var held = m_Core.HandRig.IsPinching && m_Core.HandTracker.IsTracking;
+            if (!held && (m_PressingWindow != null || m_MovingWindow != null || m_ResizingWindow != null ||
+                          m_RotatingWindow != null))
+            {
                 EndPinch();
-            else
+                return;
+            }
+            if (m_PressingWindow != null)
+                m_PressingWindow.DragTo(m_Core.Gaze.transform);
+            else if (m_MovingWindow != null)
+                m_MovingWindow.MoveTo(m_Core.HandTracker.PinchPoint);
+            else if (m_ResizingWindow != null)
+                m_ResizingWindow.Resize(m_Core.HandTracker.PinchPoint);
+            else if (m_RotatingWindow != null)
                 m_RotatingWindow.Rotate(m_Core.HandTracker.PinchPoint);
         }
     }
@@ -163,6 +204,10 @@ namespace CardboardXR.Demos.Browser
         public void OnPointerClick(PointerEventData eventData) => Invoke();
     }
 
+    // Pinch targets on the window frame: the top one moves the window, the left corners turn and
+    // resize it. All three are dragged the same way: pinch, hold, and move the hand.
+    sealed class BrowserMoveHandle : MonoBehaviour { }
+    sealed class BrowserResizeHandle : MonoBehaviour { }
     sealed class BrowserRotateHandle : MonoBehaviour { }
 
     sealed class BrowserWindow : MonoBehaviour
@@ -174,8 +219,16 @@ namespace CardboardXR.Demos.Browser
         TMP_Text m_Address;
         RawImage m_Page;
         RectTransform m_Root;
-        BoxCollider m_GrabCollider;
-        float m_LastFingerAngle;
+        Vector3 m_BaseCanvasScale;
+        float m_SizeScale = 1f;
+        float m_ResizeStartDistance;
+        float m_ResizeStartScale;
+        Vector3 m_MoveStartPoint;
+        Vector3 m_MoveStartPosition;
+        Vector3 m_MoveRight;
+        Vector3 m_MoveUp;
+        Vector2 m_LastPointer;
+        bool m_Pressing;
         System.Action<BrowserWindow> m_Close;
         System.Action<string> m_Status;
         bool m_Disposed;
@@ -200,6 +253,7 @@ namespace CardboardXR.Demos.Browser
             m_Root = M3.Canvas("Browser Panel", transform, new Vector2(k_Width, k_Height), distance,
                 M3Theme.SurfaceContainer, M3Theme.k_ShapePanel);
             m_Root.gameObject.AddComponent<GazeCanvas>();
+            m_BaseCanvasScale = m_Root.localScale;
 
             ActionButton("Back", m_Root, "arrow_back", new Vector2(-276f, 188f), () => m_Web.Back());
             ActionButton("Forward", m_Root, "arrow_forward", new Vector2(-222f, 188f), () => m_Web.Forward());
@@ -215,34 +269,29 @@ namespace CardboardXR.Demos.Browser
             m_Page = pageRect.gameObject.AddComponent<RawImage>();
             m_Page.color = Color.white;
             m_Page.raycastTarget = true;
-            m_Page.uvRect = new Rect(0f, 1f, 1f, -1f);
+            // The native side fills the texture top-down, so the image reads upright as is.
+            m_Page.uvRect = new Rect(0f, 0f, 1f, 1f);
             m_Page.texture = PlaceholderTexture();
-            ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-275f, -224f), () => m_Web.Scroll(-380f), 48f);
-            M3.Text("Hint", m_Root, "Pinch links · drag top bar to move · pinch top-left corner to turn", M3Theme.Type.LabelLarge,
-                new Vector2(-5f, -224f), new Vector2(380f, 26f), M3Theme.OnSurfaceVariant);
+            ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-240f, -224f), () => m_Web.Scroll(-380f), 48f);
+            M3.Text("Hint", m_Root, "Pinch page: click · hold and drag: drag", M3Theme.Type.LabelLarge,
+                new Vector2(-10f, -224f), new Vector2(360f, 26f), M3Theme.OnSurfaceVariant);
             ActionButton("Scroll down", m_Root, "keyboard_arrow_down", new Vector2(222f, -224f), () => m_Web.Scroll(380f), 48f);
 
-            // A pinch target in the panel's top-left corner: pinch it and the window yaws to follow
-            // the finger, so a window moved overhead can be turned to face you again.
-            var rotate = M3.Surface("Rotate handle", m_Root, new Vector2(-297f, 230f), new Vector2(40f, 40f),
-                M3Theme.SurfaceContainerHighest, M3Theme.k_ShapeFull, raycastTarget: true);
-            rotate.gameObject.AddComponent<BrowserRotateHandle>();
-            M3.Icon("Rotate icon", m_Root, "360", 20f, new Vector2(-297f, 230f), M3Theme.OnSurface);
+            // Pinch buttons on the frame, like the rotate corner: top moves the window, the left
+            // corners turn and resize it.
+            PinchHandle("Move handle", new Vector2(0f, 232f), "open_with", typeof(BrowserMoveHandle));
+            PinchHandle("Rotate handle", new Vector2(-297f, 230f), "360", typeof(BrowserRotateHandle));
+            PinchHandle("Resize handle", new Vector2(-297f, -228f), "aspect_ratio", typeof(BrowserResizeHandle));
 
-            var body = gameObject.AddComponent<Rigidbody>();
-            body.isKinematic = true;
-            body.useGravity = false;
-            m_GrabCollider = gameObject.AddComponent<BoxCollider>();
-            var metersPerDp = m_Root.GetComponent<M3Canvas>().Meters(1f);
-            // Keep the physical grab zone behind the UI plane so it cannot intercept gaze clicks.
-            m_GrabCollider.center = new Vector3(0f, 188f * metersPerDp, 0.04f);
-            m_GrabCollider.size = new Vector3(k_Width * metersPerDp, M3.k_ButtonHeight * metersPerDp, 0.04f);
-            var grab = gameObject.AddComponent<XRGrabInteractable>();
-            grab.movementType = XRGrabInteractable.MovementType.Instantaneous;
-            grab.trackPosition = true;
-            grab.trackRotation = false;
-            grab.throwOnDetach = false;
             StartWeb(url);
+        }
+
+        void PinchHandle(string name, Vector2 position, string icon, System.Type handleType)
+        {
+            var surface = M3.Surface(name, m_Root, position, new Vector2(40f, 40f),
+                M3Theme.SurfaceContainerHighest, M3Theme.k_ShapeFull, raycastTarget: true);
+            surface.gameObject.AddComponent(handleType);
+            M3.Icon($"{name} icon", m_Root, icon, 20f, position, M3Theme.OnSurface);
         }
 
         void BuildAddressBar(string url)
@@ -297,23 +346,58 @@ namespace CardboardXR.Demos.Browser
                 m_Address.text = m_Web.Url;
         }
 
-        public void TapAt(Transform gaze)
+        // Where the gaze ray meets the page, in page points, y down from the top-left.
+        bool PagePoint(Transform gaze, out Vector2 point)
         {
-            if (m_Web == null || gaze == null)
-                return;
+            point = Vector2.zero;
             var rect = m_Page.rectTransform;
             var ray = new Ray(gaze.position, gaze.forward);
             var plane = new Plane(rect.forward, rect.position);
             if (!plane.Raycast(ray, out var distance))
-                return;
+                return false;
             var local = rect.InverseTransformPoint(ray.GetPoint(distance));
             var bounds = rect.rect;
             if (!bounds.Contains(local))
+                return false;
+            point = new Vector2((local.x - bounds.xMin) / bounds.width * CardboardXRWebView.Width,
+                                (1f - (local.y - bounds.yMin) / bounds.height) * CardboardXRWebView.Height);
+            return true;
+        }
+
+        // The pinch as a left mouse button: press, drag while held, release when the fingers open.
+        public bool PressAt(Transform gaze)
+        {
+            if (m_Web == null || !PagePoint(gaze, out var point))
+                return false;
+            m_Pressing = true;
+            m_LastPointer = point;
+            m_Web.Pointer(point.x, point.y, 0);
+            return true;
+        }
+
+        public void DragTo(Transform gaze)
+        {
+            if (!m_Pressing || !PagePoint(gaze, out var point) || (point - m_LastPointer).sqrMagnitude < 1f)
                 return;
-            var u = (local.x - bounds.xMin) / bounds.width;
-            var v = (local.y - bounds.yMin) / bounds.height;
-            m_Web.Tap(u, v);
-            m_Status?.Invoke("Link opened");
+            m_LastPointer = point;
+            m_Web.Pointer(point.x, point.y, 1);
+        }
+
+        public void Release()
+        {
+            if (!m_Pressing)
+                return;
+            m_Pressing = false;
+            m_Web.Pointer(m_LastPointer.x, m_LastPointer.y, 2);
+        }
+
+        public void TapAt(Transform gaze)
+        {
+            if (m_Web == null || !PagePoint(gaze, out var point))
+                return;
+            m_Web.Pointer(point.x, point.y, 0);
+            m_Web.Pointer(point.x, point.y, 2);
+            m_Status?.Invoke("Tapped the page");
         }
 
         void OpenAddressPrompt()
@@ -344,6 +428,39 @@ namespace CardboardXR.Demos.Browser
 
         public void OnBrowserStatus(string status) => m_Status?.Invoke(status);
 
+        public void BeginMove(Vector3 handPoint, Transform camera)
+        {
+            m_MoveStartPoint = handPoint;
+            m_MoveStartPosition = transform.position;
+            // The window follows the hand one to one, in the screen plane.
+            m_MoveRight = camera.right;
+            m_MoveUp = camera.up;
+        }
+
+        public void MoveTo(Vector3 handPoint)
+        {
+            var delta = handPoint - m_MoveStartPoint;
+            transform.position = m_MoveStartPosition + m_MoveRight * Vector3.Dot(delta, m_MoveRight) +
+                                 m_MoveUp * Vector3.Dot(delta, m_MoveUp);
+        }
+
+        public void EndMove() { }
+
+        public void BeginResize(Vector3 handPoint)
+        {
+            m_ResizeStartDistance = Mathf.Max(0.1f, Vector3.Distance(handPoint, transform.position));
+            m_ResizeStartScale = m_SizeScale;
+        }
+
+        public void Resize(Vector3 handPoint)
+        {
+            var distance = Vector3.Distance(handPoint, transform.position);
+            m_SizeScale = Mathf.Clamp(m_ResizeStartScale * distance / m_ResizeStartDistance, 0.5f, 2f);
+            m_Root.localScale = m_BaseCanvasScale * m_SizeScale;
+        }
+
+        public void EndResize() { }
+
         public void BeginRotate(Vector3 handPoint)
         {
             m_LastFingerAngle = FingerAngle(handPoint);
@@ -363,6 +480,8 @@ namespace CardboardXR.Demos.Browser
         }
 
         public void EndRotate() { }
+
+        float m_LastFingerAngle;
 
         float FingerAngle(Vector3 handPoint)
         {

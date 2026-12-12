@@ -19,7 +19,7 @@ namespace CardboardXR.Demos.Browser
         [DllImport("__Internal")] static extern void CBWebViewBack(int handle);
         [DllImport("__Internal")] static extern void CBWebViewForward(int handle);
         [DllImport("__Internal")] static extern void CBWebViewReload(int handle);
-        [DllImport("__Internal")] static extern void CBWebViewTap(int handle, float x, float y);
+        [DllImport("__Internal")] static extern void CBWebViewPointer(int handle, float x, float y, int phase);
         [DllImport("__Internal")] static extern void CBWebViewScroll(int handle, float amount);
         [DllImport("__Internal")] static extern void CBWebViewRequestSnapshot(int handle);
         [DllImport("__Internal")] static extern int CBWebViewSnapshotVersion(int handle);
@@ -89,10 +89,12 @@ namespace CardboardXR.Demos.Browser
 #endif
         }
 
-        public void Tap(float u, float v)
+        // phase: 0 = press, 1 = drag while held, 2 = release. Coordinates are page points, y down
+        // from the top-left corner of the page.
+        public void Pointer(float x, float y, int phase)
         {
 #if UNITY_IOS && !UNITY_EDITOR
-            if (m_Handle != 0) CBWebViewTap(m_Handle, Mathf.Clamp01(u) * Width, (1f - Mathf.Clamp01(v)) * Height);
+            if (m_Handle != 0) CBWebViewPointer(m_Handle, x, y, phase);
 #endif
         }
 
