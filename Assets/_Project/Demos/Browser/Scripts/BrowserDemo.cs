@@ -260,9 +260,17 @@ namespace CardboardXR.Demos.Browser
             "https://pipedapi.drgns.space",
         };
 
+        static readonly string[] k_InvidiousApis =
+        {
+            "https://inv.nadeko.net",
+            "https://yewtu.be",
+            "https://invidious.nerdvpn.de",
+        };
+
         CardboardXRWebView m_Web;
         static int s_NextWindowId;
         TMP_Text m_Address;
+        TMP_Text m_WindowStatus;
         RawImage m_Page;
         RectTransform m_Root;
         Vector3 m_BaseCanvasScale;
@@ -327,6 +335,8 @@ namespace CardboardXR.Demos.Browser
             m_Page.uvRect = new Rect(0f, 0f, 1f, 1f);
             m_Page.texture = PlaceholderTexture();
             ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-240f, -224f), () => Scroll(-380f), 48f);
+            m_WindowStatus = M3.Text("Window status", m_Root, "", M3Theme.Type.LabelMedium, new Vector2(0f, 151f),
+                new Vector2(560f, 20f), M3Theme.OnSurfaceVariant);
             M3.Text("Hint", m_Root, "Pinch page: click and drag · pinch a button to move, turn, resize", M3Theme.Type.LabelLarge,
                 new Vector2(-10f, -224f), new Vector2(400f, 26f), M3Theme.OnSurfaceVariant);
             ActionButton("Scroll down", m_Root, "keyboard_arrow_down", new Vector2(222f, -224f), () => Scroll(380f), 48f);
@@ -385,10 +395,19 @@ namespace CardboardXR.Demos.Browser
                 Destroy(placeholder);
 #if UNITY_IOS && !UNITY_EDITOR
             if (!m_Web.IsAvailable)
-                m_Status?.Invoke("WebKit could not start this browser window");
+                SetStatus("WebKit could not start this browser window");
 #else
-            m_Status?.Invoke("Live web pages require an iPhone build");
+            SetStatus("Live web pages require an iPhone build");
 #endif
+        }
+
+        void SetStatus(string value)
+        {
+            // Every window reports its own state where the user can see it, not just on the home
+            // panel: a black video or a slow page has to say what it is doing.
+            if (m_WindowStatus != null)
+                m_WindowStatus.text = value;
+            m_Status?.Invoke(value);
         }
 
         public void Tick()
@@ -480,7 +499,7 @@ namespace CardboardXR.Demos.Browser
                 return;
             m_Web.Pointer(point.x, point.y, 0);
             m_Web.Pointer(point.x, point.y, 2);
-            m_Status?.Invoke("Tapped the page");
+            SetStatus("Tapped the page");
         }
 
         void ToggleVideo()
@@ -490,12 +509,12 @@ namespace CardboardXR.Demos.Browser
             if (m_Video.isPlaying)
             {
                 m_Video.Pause();
-                m_Status?.Invoke("Video paused — pinch to resume");
+                SetStatus("Video paused — pinch to resume");
             }
             else
             {
                 m_Video.Play();
-                m_Status?.Invoke("Playing video — pinch to pause");
+                SetStatus("Playing video — pinch to pause");
             }
         }
 
@@ -504,7 +523,7 @@ namespace CardboardXR.Demos.Browser
             if (m_Web == null)
                 return;
             m_Web.PromptAddress();
-            m_Status?.Invoke("Enter a website address with the phone keyboard");
+            SetStatus("Enter a website address with the phone keyboard");
         }
 
         public void OnAddressSubmitted(string url)
@@ -513,7 +532,7 @@ namespace CardboardXR.Demos.Browser
                 return;
             m_Web.Load(url);
             m_Address.text = m_Web.Url;
-            m_Status?.Invoke("Loading page…");
+            SetStatus("Loading page…");
         }
 
         public void OnBrowserUrlChanged(string url)
@@ -561,7 +580,7 @@ namespace CardboardXR.Demos.Browser
 
         IEnumerator ResolveYouTube(string id, string pageUrl)
         {
-            m_Status?.Invoke("Finding the video stream…");
+            SetStatus("Finding the video stream…");
 
             // Ask every instance at once; whichever answers first with something usable wins.
             var requests = new List<UnityWebRequest>();
@@ -605,15 +624,49 @@ namespace CardboardXR.Demos.Browser
             }
             requests.Clear();
 
+            // Piped all down? Try Invidious mirrors, which serve the same muxed streams proxied
+            // through the instance when asked with local=true.
+            if (muxed.Count == 0 && playlists.Count == 0)
+            {
+                SetStatus("Trying mirror sources…");
+                foreach (var api in k_InvidiousApis)
+                {
+                    using var request = UnityWebRequest.Get($"{api}/api/v1/videos/{id}?local=true");
+                    request.timeout = 10;
+                    yield return request.SendWebRequest();
+                    if (request.result != UnityWebRequest.Result.Success)
+                        continue;
+                    var streams = JsonUtility.FromJson<InvidiousStreams>(request.downloadHandler.text);
+                    if (streams == null)
+                        continue;
+                    foreach (var stream in streams.formatStreams)
+                    {
+                        if (stream == null || string.IsNullOrEmpty(stream.url))
+                            continue;
+                        var digits = new System.Text.StringBuilder();
+                        foreach (var c in stream.quality ?? "")
+                        {
+                            if (char.IsDigit(c)) digits.Append(c);
+                            else break;
+                        }
+                        if (int.TryParse(digits.ToString(), out var quality))
+                            muxed.Add((stream.url, quality));
+                    }
+                    if (muxed.Count > 0)
+                        break;
+                }
+            }
+
             m_PendingStreams = new List<string>();
             foreach (var (url, _) in muxed.OrderByDescending(m => m.quality))
                 m_PendingStreams.Add(url);
             m_PendingStreams.AddRange(playlists);
 
             m_Resolve = null;
+            Debug.Log($"[Browser] Resolved {m_PendingStreams.Count} stream(s) for video {id}");
             if (m_PendingStreams.Count == 0)
             {
-                m_Status?.Invoke("Could not find a stream for this video");
+                SetStatus("Could not find a stream for this video");
                 yield break;
             }
             m_StreamIndex = 0;
@@ -625,7 +678,7 @@ namespace CardboardXR.Demos.Browser
             if (m_PendingStreams == null || m_StreamIndex >= m_PendingStreams.Count - 1)
             {
                 ExitVideoMode();
-                m_Status?.Invoke("Could not play this video — try another one");
+                SetStatus("Could not play this video — try another one");
                 return;
             }
             m_StreamIndex++;
@@ -650,13 +703,15 @@ namespace CardboardXR.Demos.Browser
             m_VideoStart = Time.unscaledTime;
             m_Page.texture = m_VideoTexture;
             m_Video.Play();
-            m_Status?.Invoke("Playing video — pinch it to pause, Back returns to the page");
+            Debug.Log($"[Browser] Playing video stream ({m_StreamIndex + 1}/{m_PendingStreams?.Count ?? 1}): {url}");
+            SetStatus("Playing video — pinch it to pause, Back returns to the page");
         }
 
         void OnVideoError(VideoPlayer player, string message)
         {
             if (!m_VideoMode)
                 return;
+            Debug.Log($"[Browser] Video stream failed: {message}; trying the next one");
             // One mirror failing shouldn't end the watch: fall through to the next stream.
             TryNextStream();
         }
@@ -689,6 +744,12 @@ namespace CardboardXR.Demos.Browser
         {
             public string hls;
             public List<PipedStream> videoStreams = new();
+        }
+
+        [Serializable]
+        class InvidiousStreams
+        {
+            public List<PipedStream> formatStreams = new();
         }
 
         [Serializable]
@@ -737,7 +798,7 @@ namespace CardboardXR.Demos.Browser
                    path.EndsWith(".webm") || path.EndsWith(".mkv");
         }
 
-        public void OnBrowserStatus(string status) => m_Status?.Invoke(status);
+        public void OnBrowserStatus(string status) => SetStatus(status);
 
         public void BeginMove(Vector3 handPoint, Transform camera)
         {
