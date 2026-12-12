@@ -90,7 +90,7 @@ namespace CardboardXR.Demos.Browser
                     {
                         m_RotatingWindow = handleWindow;
                         handleWindow.BeginRotate(m_Core.HandTracker.PinchPoint);
-                        TakeSteer(handleWindow, BrowserWindow.SteerMode.Rotate, "Turn: the window follows you, pinch to let go");
+                        TakeSteer(handleWindow, BrowserWindow.SteerMode.Rotate, "Turn: turn your head to rotate, pinch to let go");
                         return true;
                     }
                 }
@@ -493,6 +493,7 @@ namespace CardboardXR.Demos.Browser
         SteerMode m_Mode;
         float m_SteerDistance;
         float m_SteerPrevDistance;
+        float m_SteerPrevHeadYaw;
 
         // While steered, the window follows the head — which is always tracked, unlike the hand.
         public void BeginSteer(SteerMode mode, Transform head)
@@ -500,6 +501,7 @@ namespace CardboardXR.Demos.Browser
             m_Mode = mode;
             m_SteerDistance = Vector3.Distance(head.position, transform.position);
             m_SteerPrevDistance = m_SteerDistance;
+            m_SteerPrevHeadYaw = YawOf(head.forward);
         }
 
         public void Steer(Transform gaze, Transform head)
@@ -515,12 +517,14 @@ namespace CardboardXR.Demos.Browser
                 }
                 case SteerMode.Rotate:
                 {
-                    // Turn to face the head wherever it goes, so a window moved overhead can be
-                    // faced back toward you by looking at it from the other side.
-                    var toHead = head.position - transform.position;
-                    if (toHead.sqrMagnitude > 0.001f)
-                        transform.rotation = Quaternion.Slerp(transform.rotation,
-                            Quaternion.LookRotation(toHead, Vector3.up), blend);
+                    // Turn the window by the head's own yaw change, like turning a dial with your
+                    // neck: nothing moves until you turn, so taking the window never flips it.
+                    var yaw = YawOf(head.forward);
+                    var delta = Mathf.Repeat(yaw - m_SteerPrevHeadYaw + 180f, 360f) - 180f;
+                    m_SteerPrevHeadYaw = yaw;
+                    delta = Mathf.Clamp(delta, -10f, 10f);
+                    if (!Mathf.Approximately(delta, 0f))
+                        transform.Rotate(0f, delta, 0f, Space.World);
                     break;
                 }
                 case SteerMode.Resize:
@@ -539,6 +543,12 @@ namespace CardboardXR.Demos.Browser
         }
 
         public void EndSteer() => m_Mode = SteerMode.None;
+
+        static float YawOf(Vector3 direction)
+        {
+            var flat = Vector3.ProjectOnPlane(direction, Vector3.up);
+            return flat.sqrMagnitude < 1e-6f ? 0f : Mathf.Atan2(flat.x, flat.z) * Mathf.Rad2Deg;
+        }
 
         public void BeginRotate(Vector3 handPoint)
         {
