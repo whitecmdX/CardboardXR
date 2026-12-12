@@ -120,7 +120,7 @@ jobs:
             -configuration Release -sdk iphoneos -archivePath build/CardboardXR.xcarchive \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             archive > /tmp/xcode.log 2>&1 || true
-            if ! grep -q '** ARCHIVE SUCCEEDED **' /tmp/xcode.log; then
+            if ! grep -qF '** ARCHIVE SUCCEEDED **' /tmp/xcode.log; then
               echo '** ARCHIVE FAILED **'
               grep -n 'error:' /tmp/xcode.log | head -40
               sed -n '/The following build commands failed/,/^(2 failures)/p' /tmp/xcode.log
