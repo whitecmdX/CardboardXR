@@ -31,19 +31,6 @@ static int s_NextHandle = 1;
 extern "C" void CBWebViewRequestSnapshot(int handle);
 static void CBWebViewInjectText(int handle, NSString *value, BOOL password);
 
-// Relays the page's own messages to Unity: tapping a text box on the page asks for the keyboard.
-@interface CBScriptHandler : NSObject <WKScriptMessageHandler>
-@property(nonatomic, assign) int handle;
-@end
-
-@implementation CBScriptHandler
-- (void)userContentController:(WKUserContentController *)userContentController
-      didReceiveScriptMessage:(WKScriptMessage *)message {
-    if ([message.body isKindOfClass:[NSString class]] && [message.body isEqualToString:@"field"])
-        NotifyUnity(ViewFor(self.handle), "OnFieldTapped", @"");
-}
-@end
-
 static CBWebViewState *ViewFor(int handle) {
     auto found = s_Views.find(handle);
     return found == s_Views.end() ? nullptr : found->second;
@@ -56,6 +43,19 @@ static void NotifyUnity(CBWebViewState *state, const char *method, NSString *mes
     const char *value = message ? message.UTF8String : "";
     UnitySendMessage(name, method, value);
 }
+
+// Relays the page's own messages to Unity: tapping a text box on the page asks for the keyboard.
+@interface CBScriptHandler : NSObject <WKScriptMessageHandler>
+@property(nonatomic, assign) int handle;
+@end
+
+@implementation CBScriptHandler
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    if ([message.body isKindOfClass:[NSString class]] && [message.body isEqualToString:@"field"])
+        NotifyUnity(ViewFor(self.handle), "OnFieldTapped", @"");
+}
+@end
 
 @interface CBWebViewNavigationDelegate : NSObject <WKNavigationDelegate>
 @property(nonatomic, assign) int handle;
