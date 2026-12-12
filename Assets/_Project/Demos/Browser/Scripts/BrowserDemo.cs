@@ -12,7 +12,9 @@ namespace CardboardXR.Demos.Browser
     // Several movable browser windows in the room. The gaze dot is the cursor; a hand pinch is the
     // left mouse button over a page: press to click, hold and drag to drag, open to release. Each
     // window has three pinch buttons: the top one moves it, the left corners turn and resize it.
-    // WebKit snapshots are updated at a gentle rate.
+    // Pinching one takes the window: while the pinch is held the window follows the hand, and after
+    // it opens the window keeps following the head, which never leaves the camera's view, until the
+    // next pinch lets go. WebKit snapshots are updated at a gentle rate.
     public class BrowserDemo : Demo, IPinchHandler
     {
         const int k_MaxWindows = 4;
@@ -25,6 +27,7 @@ namespace CardboardXR.Demos.Browser
         BrowserWindow m_MovingWindow;
         BrowserWindow m_ResizingWindow;
         BrowserWindow m_RotatingWindow;
+        BrowserWindow m_SteerWindow;
 
         public override void OnDemoEnter(CoreServices core)
         {
@@ -47,6 +50,16 @@ namespace CardboardXR.Demos.Browser
 
         public bool TryBeginPinch(GameObject gazeTarget, PinchSource source)
         {
+            // Any pinch while a window is being steered lets go of it, whatever it's over, so a
+            // window can be dropped without its own pinch landing on another control by accident.
+            if (m_SteerWindow != null)
+            {
+                m_SteerWindow.EndSteer();
+                m_SteerWindow = null;
+                SetStatus("Placed");
+                return true;
+            }
+
             var action = gazeTarget != null ? gazeTarget.GetComponentInParent<BrowserAction>() : null;
             if (action != null)
             {
@@ -63,18 +76,21 @@ namespace CardboardXR.Demos.Browser
                     {
                         m_MovingWindow = handleWindow;
                         handleWindow.BeginMove(m_Core.HandTracker.PinchPoint, m_Core.Head);
+                        TakeSteer(handleWindow, BrowserWindow.SteerMode.Move, "Move: turn your head, pinch to let go");
                         return true;
                     }
                     if (gazeTarget.GetComponentInParent<BrowserResizeHandle>() != null)
                     {
                         m_ResizingWindow = handleWindow;
                         handleWindow.BeginResize(m_Core.HandTracker.PinchPoint);
+                        TakeSteer(handleWindow, BrowserWindow.SteerMode.Resize, "Resize: step closer or back, pinch to let go");
                         return true;
                     }
                     if (gazeTarget.GetComponentInParent<BrowserRotateHandle>() != null)
                     {
                         m_RotatingWindow = handleWindow;
                         handleWindow.BeginRotate(m_Core.HandTracker.PinchPoint);
+                        TakeSteer(handleWindow, BrowserWindow.SteerMode.Rotate, "Turn: the window follows you, pinch to let go");
                         return true;
                     }
                 }
@@ -101,8 +117,17 @@ namespace CardboardXR.Demos.Browser
             return false;
         }
 
+        void TakeSteer(BrowserWindow window, BrowserWindow.SteerMode mode, string message)
+        {
+            m_SteerWindow = window;
+            window.BeginSteer(mode, m_Core.Head);
+            SetStatus(message);
+        }
+
         public void EndPinch()
         {
+            // The drag ends when the pinch does, but the steering keeps following the head until
+            // the next pinch lets go.
             m_PressingWindow?.Release();
             m_PressingWindow = null;
             m_MovingWindow?.EndMove();
@@ -117,7 +142,7 @@ namespace CardboardXR.Demos.Browser
         {
             m_Home = WorldUi.Panel("Browser Home", transform, new Vector2(500f, 150f), k_WindowDistance);
             M3.Text("Title", m_Home, "Spatial Browser", M3Theme.Type.TitleLarge, new Vector2(0f, 42f), new Vector2(430f, 36f));
-            M3.Text("Instructions", m_Home, "The gaze dot is your cursor; pinch to click and drag on a page. Use each window's top button to move it, and its left corners to turn and resize it.",
+            M3.Text("Instructions", m_Home, "The gaze dot is your cursor; pinch to click and drag on a page. Pinch a window's top button to move it, or its left corners to turn and resize it: steer with your head, then pinch again to let go.",
                 M3Theme.Type.BodyMedium, new Vector2(0f, -2f), new Vector2(440f, 48f));
             m_Status = M3.Text("Status", m_Home, "One window open", M3Theme.Type.LabelLarge, new Vector2(-130f, -48f),
                 new Vector2(230f, 28f), M3Theme.OnSurfaceVariant);
@@ -189,6 +214,8 @@ namespace CardboardXR.Demos.Browser
                 m_ResizingWindow.Resize(m_Core.HandTracker.PinchPoint);
             else if (m_RotatingWindow != null)
                 m_RotatingWindow.Rotate(m_Core.HandTracker.PinchPoint);
+            else if (m_SteerWindow != null)
+                m_SteerWindow.Steer(m_Core.Gaze.transform, m_Core.Head);
         }
     }
 
@@ -273,25 +300,25 @@ namespace CardboardXR.Demos.Browser
             m_Page.uvRect = new Rect(0f, 0f, 1f, 1f);
             m_Page.texture = PlaceholderTexture();
             ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-240f, -224f), () => m_Web.Scroll(-380f), 48f);
-            M3.Text("Hint", m_Root, "Pinch page: click · hold and drag: drag", M3Theme.Type.LabelLarge,
-                new Vector2(-10f, -224f), new Vector2(360f, 26f), M3Theme.OnSurfaceVariant);
+            M3.Text("Hint", m_Root, "Pinch page: click and drag · pinch a button to move, turn, resize", M3Theme.Type.LabelLarge,
+                new Vector2(-10f, -224f), new Vector2(400f, 26f), M3Theme.OnSurfaceVariant);
             ActionButton("Scroll down", m_Root, "keyboard_arrow_down", new Vector2(222f, -224f), () => m_Web.Scroll(380f), 48f);
 
             // Pinch buttons on the frame, like the rotate corner: top moves the window, the left
             // corners turn and resize it.
-            PinchHandle("Move handle", new Vector2(0f, 232f), "open_with", typeof(BrowserMoveHandle));
-            PinchHandle("Rotate handle", new Vector2(-297f, 230f), "360", typeof(BrowserRotateHandle));
-            PinchHandle("Resize handle", new Vector2(-297f, -228f), "aspect_ratio", typeof(BrowserResizeHandle));
+            PinchHandle("Move handle", new Vector2(0f, 234f), "open_with", typeof(BrowserMoveHandle));
+            PinchHandle("Rotate handle", new Vector2(-299f, 232f), "360", typeof(BrowserRotateHandle));
+            PinchHandle("Resize handle", new Vector2(-299f, -230f), "aspect_ratio", typeof(BrowserResizeHandle));
 
             StartWeb(url);
         }
 
         void PinchHandle(string name, Vector2 position, string icon, System.Type handleType)
         {
-            var surface = M3.Surface(name, m_Root, position, new Vector2(40f, 40f),
+            var surface = M3.Surface(name, m_Root, position, new Vector2(48f, 48f),
                 M3Theme.SurfaceContainerHighest, M3Theme.k_ShapeFull, raycastTarget: true);
             surface.gameObject.AddComponent(handleType);
-            M3.Icon($"{name} icon", m_Root, icon, 20f, position, M3Theme.OnSurface);
+            M3.Icon($"{name} icon", m_Root, icon, 24f, position, M3Theme.OnSurface);
         }
 
         void BuildAddressBar(string url)
@@ -455,11 +482,63 @@ namespace CardboardXR.Demos.Browser
         public void Resize(Vector3 handPoint)
         {
             var distance = Vector3.Distance(handPoint, transform.position);
-            m_SizeScale = Mathf.Clamp(m_ResizeStartScale * distance / m_ResizeStartDistance, 0.5f, 2f);
+            m_SizeScale = Mathf.Clamp(m_ResizeStartScale * distance / m_ResizeStartDistance, 0.05f, 10f);
             m_Root.localScale = m_BaseCanvasScale * m_SizeScale;
         }
 
         public void EndResize() { }
+
+        public enum SteerMode { None, Move, Rotate, Resize }
+
+        SteerMode m_Mode;
+        float m_SteerDistance;
+        float m_SteerPrevDistance;
+
+        // While steered, the window follows the head — which is always tracked, unlike the hand.
+        public void BeginSteer(SteerMode mode, Transform head)
+        {
+            m_Mode = mode;
+            m_SteerDistance = Vector3.Distance(head.position, transform.position);
+            m_SteerPrevDistance = m_SteerDistance;
+        }
+
+        public void Steer(Transform gaze, Transform head)
+        {
+            var blend = 1f - Mathf.Exp(-Time.unscaledDeltaTime / 0.12f);
+            switch (m_Mode)
+            {
+                case SteerMode.Move:
+                {
+                    var target = gaze.position + gaze.forward * m_SteerDistance;
+                    transform.position = Vector3.Lerp(transform.position, target, blend);
+                    break;
+                }
+                case SteerMode.Rotate:
+                {
+                    // Turn to face the head wherever it goes, so a window moved overhead can be
+                    // faced back toward you by looking at it from the other side.
+                    var toHead = head.position - transform.position;
+                    if (toHead.sqrMagnitude > 0.001f)
+                        transform.rotation = Quaternion.Slerp(transform.rotation,
+                            Quaternion.LookRotation(toHead, Vector3.up), blend);
+                    break;
+                }
+                case SteerMode.Resize:
+                {
+                    // Step closer and the window grows; step back and it shrinks.
+                    var distance = Vector3.Distance(head.position, transform.position);
+                    if (distance > 0.05f && m_SteerPrevDistance > 0.05f)
+                    {
+                        m_SizeScale = Mathf.Clamp(m_SizeScale * (m_SteerPrevDistance / distance), 0.05f, 10f);
+                        m_Root.localScale = m_BaseCanvasScale * m_SizeScale;
+                    }
+                    m_SteerPrevDistance = distance;
+                    break;
+                }
+            }
+        }
+
+        public void EndSteer() => m_Mode = SteerMode.None;
 
         public void BeginRotate(Vector3 handPoint)
         {
