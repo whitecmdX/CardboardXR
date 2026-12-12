@@ -10,6 +10,7 @@ extern "C" void UnitySendMessage(const char *objectName, const char *methodName,
 struct CBWebViewState {
     __strong WKWebView *webView;
     __strong id<WKNavigationDelegate> navigationDelegate;
+    __strong id<WKScriptMessageHandler> scriptHandler;
     __strong NSString *unityObjectName;
     int width;
     int height;
@@ -28,6 +29,20 @@ static std::unordered_map<int, CBWebViewState *> s_Views;
 static int s_NextHandle = 1;
 
 extern "C" void CBWebViewRequestSnapshot(int handle);
+static void CBWebViewInjectText(int handle, NSString *value, BOOL password);
+
+// Relays the page's own messages to Unity: tapping a text box on the page asks for the keyboard.
+@interface CBScriptHandler : NSObject <WKScriptMessageHandler>
+@property(nonatomic, assign) int handle;
+@end
+
+@implementation CBScriptHandler
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    if ([message.body isKindOfClass:[NSString class]] && [message.body isEqualToString:@"field"])
+        NotifyUnity(ViewFor(self.handle), "OnFieldTapped", @"");
+}
+@end
 
 static CBWebViewState *ViewFor(int handle) {
     auto found = s_Views.find(handle);
@@ -88,10 +103,14 @@ static void NotifyUnity(CBWebViewState *state, const char *method, NSString *mes
 extern "C" int CBWebViewCreate(int width, int height, const char *url, const char *unityObjectName) {
     __block int handle = 0;
     void (^create)(void) = ^{
+        int newHandle = s_NextHandle++;
         WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
         configuration.allowsInlineMediaPlayback = YES;
         if (@available(iOS 10.0, *))
             configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+        CBScriptHandler *scriptHandler = [[CBScriptHandler alloc] init];
+        scriptHandler.handle = newHandle;
+        [configuration.userContentController addScriptMessageHandler:scriptHandler name:@"cb"];
         WKWebView *webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, width, height)
                                                 configuration:configuration];
         webView.opaque = YES;
@@ -112,7 +131,8 @@ extern "C" int CBWebViewCreate(int width, int height, const char *url, const cha
         [host insertSubview:webView atIndex:0];
         CBWebViewState *state = new CBWebViewState(webView, width, height);
         state->unityObjectName = unityObjectName ? [NSString stringWithUTF8String:unityObjectName] : @"";
-        handle = s_NextHandle++;
+        state->scriptHandler = scriptHandler;
+        handle = newHandle;
         s_Views[handle] = state;
         CBWebViewNavigationDelegate *delegate = [[CBWebViewNavigationDelegate alloc] init];
         delegate.handle = handle;
@@ -181,6 +201,78 @@ extern "C" void CBWebViewLoad(int handle, const char *url) {
     if ([NSThread isMainThread]) load(); else dispatch_async(dispatch_get_main_queue(), load);
 }
 
+extern "C" void CBWebViewPromptText(int handle) {
+    void (^prompt)(void) = ^{
+        CBWebViewState *state = ViewFor(handle);
+        if (!state) return;
+        UIView *unity = UnityGetGLView();
+        UIViewController *presenter = unity.window.rootViewController;
+        while (presenter.presentedViewController)
+            presenter = presenter.presentedViewController;
+        if (!presenter) {
+            NotifyUnity(state, "OnBrowserStatus", @"Could not open the keyboard");
+            return;
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Type for the page"
+            message:@"Tap a box on the page, then type here and send it to that box."
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.placeholder = @"Text (username, search…)";
+            field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            field.autocorrectionType = UITextAutocorrectionTypeNo;
+        }];
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.placeholder = @"Password";
+            field.secureTextEntry = YES;
+        }];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Send text" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            CBWebViewInjectText(handle, alert.textFields[0].text ?: @"", NO);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Send password" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            CBWebViewInjectText(handle, alert.textFields[1].text ?: @"", YES);
+        }]];
+        [presenter presentViewController:alert animated:YES completion:nil];
+    };
+    if ([NSThread isMainThread]) prompt(); else dispatch_async(dispatch_get_main_queue(), prompt);
+}
+
+// Puts typed text into the page box the user last tapped. Sets the value through the property's
+// own setter and fires input/change, which is what React-based sign-in forms (Instagram and the
+// like) listen for.
+static void CBWebViewInjectText(int handle, NSString *value, BOOL password) {
+    void (^inject)(void) = ^{
+        CBWebViewState *state = ViewFor(handle);
+        if (!state || !value.length) return;
+        NSData *json = [NSJSONSerialization dataWithJSONObject:@[value] options:0 error:nil];
+        NSString *encoded = json.length ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"[\"\"]";
+        NSString *script = [NSString stringWithFormat:
+            @"(()=>{"
+             "const v=%@[0];"
+             "let el=(window.__cb&&window.__cb.last&&((window.__cb.last.tagName==='INPUT')||"
+             "(window.__cb.last.tagName==='TEXTAREA')||window.__cb.last.isContentEditable))"
+             "?window.__cb.last:null;"
+             "if(!el){const a=document.activeElement;"
+             "if(a&&((a.tagName==='INPUT')||(a.tagName==='TEXTAREA')||a.isContentEditable))el=a;}"
+             "if(!el){for(const c of document.querySelectorAll('input,textarea,[contenteditable=true]')){"
+             "const r=c.getBoundingClientRect();if(r.width>0&&r.height>0){el=c;break;}}}"
+             "if(!el)return 'nofield';"
+             "if(el.isContentEditable){el.textContent=v;}"
+             "else{"
+             "const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+             "Object.getOwnPropertyDescriptor(proto,'value').set.call(el,v);"
+             "if(%@&&el.type!=='password')el.type='password';"
+             "el.dispatchEvent(new Event('input',{bubbles:true}));"
+             "el.dispatchEvent(new Event('change',{bubbles:true}));"
+             "}"
+             "return 'ok';"
+             "})()", encoded, password ? @"true" : @"false"];
+        [state->webView evaluateJavaScript:script completionHandler:nil];
+        NotifyUnity(state, "OnBrowserStatus", @"Sent to the page");
+    };
+    if ([NSThread isMainThread]) inject(); else dispatch_async(dispatch_get_main_queue(), inject);
+}
+
 extern "C" void CBWebViewBack(int handle) {
     void (^go)(void) = ^{ CBWebViewState *s = ViewFor(handle); if (s && s->webView.canGoBack) [s->webView goBack]; };
     if ([NSThread isMainThread]) go(); else dispatch_async(dispatch_get_main_queue(), go);
@@ -213,6 +305,10 @@ extern "C" void CBWebViewPointer(int handle, float x, float y, int phase) {
              "if(!el)return;"
              "window.__cb=window.__cb||{};"
              "if(%@){window.__cb.t=el;window.__cb.p={x:x,y:y};}"
+             "window.__cb.last=el;"
+             "if(%@&&el&&((el.tagName==='INPUT')||(el.tagName==='TEXTAREA')||el.isContentEditable))"
+             "window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.cb"
+             "&&window.webkit.messageHandlers.cb.postMessage('field');"
              "const t=window.__cb.t||el;"
              "try{"
              "const touch=new Touch({identifier:1,target:t,clientX:x,clientY:y,screenX:x,screenY:y,"
@@ -235,7 +331,7 @@ extern "C" void CBWebViewPointer(int handle, float x, float y, int phase) {
              "window.__cb.t=null;window.__cb.p=null;"
              "}"
              "})()",
-            x, y, phase == 0 ? @"true" : @"false", touchName, phase == 2 ? @"true" : @"false",
+            x, y, phase == 0 ? @"true" : @"false", phase == 0 ? @"true" : @"false", touchName, phase == 2 ? @"true" : @"false",
             phase == 2 ? @"true" : @"false", mouseName, phase == 2 ? 0 : 1,
             phase == 2 ? @"true" : @"false"];
         [state->webView evaluateJavaScript:script completionHandler:nil];

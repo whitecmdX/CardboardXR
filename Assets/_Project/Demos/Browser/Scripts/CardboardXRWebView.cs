@@ -20,6 +20,7 @@ namespace CardboardXR.Demos.Browser
         [DllImport("__Internal")] static extern void CBWebViewForward(int handle);
         [DllImport("__Internal")] static extern void CBWebViewReload(int handle);
         [DllImport("__Internal")] static extern void CBWebViewPointer(int handle, float x, float y, int phase);
+        [DllImport("__Internal")] static extern void CBWebViewPromptText(int handle);
         [DllImport("__Internal")] static extern void CBWebViewScroll(int handle, float amount);
         [DllImport("__Internal")] static extern void CBWebViewRequestSnapshot(int handle);
         [DllImport("__Internal")] static extern int CBWebViewSnapshotVersion(int handle);
@@ -63,6 +64,15 @@ namespace CardboardXR.Demos.Browser
 #if UNITY_IOS && !UNITY_EDITOR
             if (m_Handle != 0)
                 CBWebViewPromptAddress(m_Handle, Url);
+#endif
+        }
+
+        // Opens the native text dialog that injects what you type into the page box you last tapped.
+        public void PromptText()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (m_Handle != 0)
+                CBWebViewPromptText(m_Handle);
 #endif
         }
 

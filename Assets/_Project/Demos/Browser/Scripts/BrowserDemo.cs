@@ -335,7 +335,7 @@ namespace CardboardXR.Demos.Browser
             m_Page.uvRect = new Rect(0f, 0f, 1f, 1f);
             m_Page.texture = PlaceholderTexture();
             ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-240f, -224f), () => Scroll(-380f), 48f);
-            m_WindowStatus = M3.Text("Window status", m_Root, "", M3Theme.Type.LabelMedium, new Vector2(0f, 151f),
+            m_WindowStatus = M3.Text("Window status", m_Root, "", M3Theme.Type.LabelLarge, new Vector2(0f, 151f),
                 new Vector2(560f, 20f), M3Theme.OnSurfaceVariant);
             M3.Text("Hint", m_Root, "Pinch page: click and drag · pinch a button to move, turn, resize", M3Theme.Type.LabelLarge,
                 new Vector2(-10f, -224f), new Vector2(400f, 26f), M3Theme.OnSurfaceVariant);
@@ -346,6 +346,7 @@ namespace CardboardXR.Demos.Browser
             PinchHandle("Move handle", new Vector2(0f, 234f), "open_with", typeof(BrowserMoveHandle));
             PinchHandle("Rotate handle", new Vector2(-299f, 232f), "360", typeof(BrowserRotateHandle));
             PinchHandle("Resize handle", new Vector2(-299f, -230f), "aspect_ratio", typeof(BrowserResizeHandle));
+            ActionButton("Keyboard", m_Root, "edit", new Vector2(297f, -228f), () => m_Web?.PromptText(), 48f);
 
             StartWeb(url);
         }
@@ -525,6 +526,10 @@ namespace CardboardXR.Demos.Browser
             m_Web.PromptAddress();
             SetStatus("Enter a website address with the phone keyboard");
         }
+
+        // The page says a text box was tapped: bring up the native keyboard right away, since web
+        // text fields can't be focused from the synthetic taps iOS lets us send.
+        public void OnFieldTapped() => m_Web?.PromptText();
 
         public void OnAddressSubmitted(string url)
         {
