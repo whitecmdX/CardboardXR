@@ -1,3 +1,5 @@
+using System;
+using System.Collections;
 using System.Collections.Generic;
 using CardboardXR.Hands;
 using CardboardXR.Interaction;
@@ -5,7 +7,9 @@ using CardboardXR.UI;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.Networking;
 using UnityEngine.UI;
+using UnityEngine.Video;
 
 namespace CardboardXR.Demos.Browser
 {
@@ -241,6 +245,20 @@ namespace CardboardXR.Demos.Browser
     {
         const float k_Width = 620f;
         const float k_Height = 500f;
+        const int k_VideoWidth = 1280;
+        const int k_VideoHeight = 720;
+
+        // Public Piped instances that resolve a YouTube video into a stream URL WebKit's snapshot
+        // pipeline can't provide (it captures every part of a page except video, WebKit bug 280824).
+        static readonly string[] k_PipedApis =
+        {
+            "https://pipedapi.kavin.rocks",
+            "https://pipedapi.adminforge.de",
+            "https://api.piped.private.coffee",
+            "https://pipedapi.reallyaweso.me",
+            "https://pipedapi.drgns.space",
+        };
+
         CardboardXRWebView m_Web;
         static int s_NextWindowId;
         TMP_Text m_Address;
@@ -256,6 +274,11 @@ namespace CardboardXR.Demos.Browser
         Vector3 m_MoveUp;
         Vector2 m_LastPointer;
         bool m_Pressing;
+        VideoPlayer m_Video;
+        RenderTexture m_VideoTexture;
+        bool m_VideoMode;
+        string m_CurrentVideoUrl;
+        Coroutine m_Resolve;
         System.Action<BrowserWindow> m_Close;
         System.Action<string> m_Status;
         bool m_Disposed;
@@ -299,10 +322,10 @@ namespace CardboardXR.Demos.Browser
             // The native side fills the texture top-down, so the image reads upright as is.
             m_Page.uvRect = new Rect(0f, 0f, 1f, 1f);
             m_Page.texture = PlaceholderTexture();
-            ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-240f, -224f), () => m_Web.Scroll(-380f), 48f);
+            ActionButton("Scroll up", m_Root, "keyboard_arrow_up", new Vector2(-240f, -224f), () => Scroll(-380f), 48f);
             M3.Text("Hint", m_Root, "Pinch page: click and drag · pinch a button to move, turn, resize", M3Theme.Type.LabelLarge,
                 new Vector2(-10f, -224f), new Vector2(400f, 26f), M3Theme.OnSurfaceVariant);
-            ActionButton("Scroll down", m_Root, "keyboard_arrow_down", new Vector2(222f, -224f), () => m_Web.Scroll(380f), 48f);
+            ActionButton("Scroll down", m_Root, "keyboard_arrow_down", new Vector2(222f, -224f), () => Scroll(380f), 48f);
 
             // Pinch buttons on the frame, like the rotate corner: top moves the window, the left
             // corners turn and resize it.
@@ -366,11 +389,22 @@ namespace CardboardXR.Demos.Browser
 
         public void Tick()
         {
-            if (m_Web == null)
+            if (m_Web == null || m_VideoMode)
                 return;
             m_Web.Tick();
             if (m_Address != null && !string.IsNullOrEmpty(m_Web.Url) && m_Address.text != m_Web.Url)
                 m_Address.text = m_Web.Url;
+        }
+
+        public void Scroll(float amount)
+        {
+            // In video mode the scroll buttons seek ten seconds at a time.
+            if (m_VideoMode && m_Video != null && m_Video.canSetTime)
+            {
+                m_Video.time = System.Math.Clamp(m_Video.time + System.Math.Sign(amount) * 10.0, 0.0, m_Video.length);
+                return;
+            }
+            m_Web?.Scroll(amount);
         }
 
         // Where the gaze ray meets the page, in page points, y down from the top-left.
@@ -394,6 +428,11 @@ namespace CardboardXR.Demos.Browser
         // The pinch as a left mouse button: press, drag while held, release when the fingers open.
         public bool PressAt(Transform gaze)
         {
+            if (m_VideoMode)
+            {
+                ToggleVideo();
+                return true;
+            }
             if (m_Web == null || !PagePoint(gaze, out var point))
                 return false;
             m_Pressing = true;
@@ -420,11 +459,32 @@ namespace CardboardXR.Demos.Browser
 
         public void TapAt(Transform gaze)
         {
+            if (m_VideoMode)
+            {
+                ToggleVideo();
+                return;
+            }
             if (m_Web == null || !PagePoint(gaze, out var point))
                 return;
             m_Web.Pointer(point.x, point.y, 0);
             m_Web.Pointer(point.x, point.y, 2);
             m_Status?.Invoke("Tapped the page");
+        }
+
+        void ToggleVideo()
+        {
+            if (m_Video == null)
+                return;
+            if (m_Video.isPlaying)
+            {
+                m_Video.Pause();
+                m_Status?.Invoke("Video paused — pinch to resume");
+            }
+            else
+            {
+                m_Video.Play();
+                m_Status?.Invoke("Playing video — pinch to pause");
+            }
         }
 
         void OpenAddressPrompt()
@@ -451,6 +511,189 @@ namespace CardboardXR.Demos.Browser
             m_Web.SetCurrentUrl(url);
             if (m_Address != null)
                 m_Address.text = m_Web.Url;
+            MaybeOpenVideo(url);
+        }
+
+        // A YouTube watch page (navigated to or typed in) or a direct media file plays in the window
+        // as real video; everything else shows the WebKit snapshot as usual.
+        void MaybeOpenVideo(string url)
+        {
+            var id = YouTubeVideoId(url);
+            var direct = id == null && IsDirectMedia(url);
+            if (id == null && !direct)
+            {
+                m_CurrentVideoUrl = null;
+                if (m_VideoMode || m_Resolve != null)
+                    ExitVideoMode();
+                return;
+            }
+            if (m_VideoMode && m_CurrentVideoUrl == url)
+                return;
+            if (m_Resolve != null)
+            {
+                StopCoroutine(m_Resolve);
+                m_Resolve = null;
+            }
+            m_CurrentVideoUrl = url;
+            if (direct)
+                PlayVideo(url.Trim(), url);
+            else
+                m_Resolve = StartCoroutine(ResolveYouTube(id, url));
+        }
+
+        IEnumerator ResolveYouTube(string id, string pageUrl)
+        {
+            m_Status?.Invoke("Finding the video stream…");
+            string hls = null, muxed = null;
+            foreach (var api in k_PipedApis)
+            {
+                using var request = UnityWebRequest.Get($"{api}/streams/{id}");
+                request.timeout = 8;
+                yield return request.SendWebRequest();
+                if (request.result != UnityWebRequest.Result.Success)
+                    continue;
+                var streams = JsonUtility.FromJson<PipedStreams>(request.downloadHandler.text);
+                if (streams == null)
+                    continue;
+                hls = streams.hls;
+                if (!string.IsNullOrEmpty(hls))
+                    break;
+                muxed = BestMuxedStream(streams);
+                if (muxed != null)
+                    break;
+            }
+            m_Resolve = null;
+            if (!string.IsNullOrEmpty(hls) || muxed != null)
+                PlayVideo(!string.IsNullOrEmpty(hls) ? hls : muxed, pageUrl);
+            else
+                m_Status?.Invoke("Could not find a stream for this video");
+        }
+
+        void PlayVideo(string url, string pageUrl)
+        {
+            ExitVideoMode();
+            m_VideoTexture = new RenderTexture(k_VideoWidth, k_VideoHeight, 0, RenderTextureFormat.ARGB32);
+            m_Video = gameObject.AddComponent<VideoPlayer>();
+            m_Video.playOnAwake = false;
+            m_Video.source = VideoSource.Url;
+            m_Video.url = url;
+            m_Video.renderMode = VideoRenderMode.RenderTexture;
+            m_Video.targetTexture = m_VideoTexture;
+            m_Video.audioOutputMode = VideoAudioOutputMode.Direct;
+            m_Video.aspectRatio = VideoAspectRatio.FitInside;
+            m_Video.skipOnDrop = true;
+            m_Video.errorReceived += OnVideoError;
+            m_VideoMode = true;
+            m_Page.texture = m_VideoTexture;
+            m_Video.Play();
+            m_Status?.Invoke("Playing video — pinch it to pause, Back returns to the page");
+        }
+
+        void OnVideoError(VideoPlayer player, string message)
+        {
+            if (!m_VideoMode)
+                return;
+            ExitVideoMode();
+            m_Status?.Invoke("The video failed to play: " + message);
+        }
+
+        public void ExitVideoMode()
+        {
+            if (m_Video != null)
+            {
+                m_Video.errorReceived -= OnVideoError;
+                m_Video.Stop();
+                Destroy(m_Video);
+                m_Video = null;
+            }
+            if (m_VideoTexture != null)
+            {
+                m_VideoTexture.Release();
+                Destroy(m_VideoTexture);
+                m_VideoTexture = null;
+            }
+            if (m_VideoMode)
+            {
+                m_VideoMode = false;
+                if (m_Web != null && m_Page != null)
+                    m_Page.texture = m_Web.Texture;
+            }
+        }
+
+        [Serializable]
+        class PipedStreams
+        {
+            public string hls;
+            public List<PipedStream> videoStreams = new();
+        }
+
+        [Serializable]
+        class PipedStream
+        {
+            public string url;
+            public string quality;
+            public bool videoOnly;
+        }
+
+        // The best muxed (video with sound) stream, for instances that give no HLS playlist.
+        static string BestMuxedStream(PipedStreams streams)
+        {
+            string best = null;
+            var bestQuality = -1;
+            foreach (var stream in streams.videoStreams)
+            {
+                if (stream == null || stream.videoOnly || string.IsNullOrEmpty(stream.url))
+                    continue;
+                var digits = new System.Text.StringBuilder();
+                foreach (var c in stream.quality ?? "")
+                {
+                    if (char.IsDigit(c)) digits.Append(c);
+                    else break;
+                }
+                if (!int.TryParse(digits.ToString(), out var quality) || quality <= bestQuality)
+                    continue;
+                bestQuality = quality;
+                best = stream.url;
+            }
+            return best;
+        }
+
+        static string YouTubeVideoId(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+                return null;
+            var host = uri.Host.ToLowerInvariant();
+            if (host.StartsWith("www."))
+                host = host[4..];
+            if (host == "youtu.be")
+                return uri.AbsolutePath.Length > 1 ? uri.AbsolutePath.TrimStart('/') : null;
+            if (host != "youtube.com" && host != "m.youtube.com" && host != "music.youtube.com")
+                return null;
+            var path = uri.AbsolutePath;
+            if (path.StartsWith("/shorts/") || path.StartsWith("/embed/") || path.StartsWith("/live/"))
+            {
+                var parts = path.Split('/');
+                return parts.Length > 2 && parts[2].Length > 0 ? parts[2] : null;
+            }
+            if (path != "/watch")
+                return null;
+            foreach (var pair in uri.Query.TrimStart('?').Split('&'))
+            {
+                var key = pair.Split('=');
+                if (key.Length == 2 && key[0] == "v" && key[1].Length > 0)
+                    return key[1];
+            }
+            return null;
+        }
+
+        static bool IsDirectMedia(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return false;
+            Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri);
+            var path = uri?.AbsolutePath ?? url.Trim();
+            return path.EndsWith(".mp4") || path.EndsWith(".m3u8") || path.EndsWith(".mov") ||
+                   path.EndsWith(".webm") || path.EndsWith(".mkv");
         }
 
         public void OnBrowserStatus(string status) => m_Status?.Invoke(status);
@@ -585,6 +828,7 @@ namespace CardboardXR.Demos.Browser
             if (m_Disposed)
                 return;
             m_Disposed = true;
+            ExitVideoMode();
             m_Web?.Dispose();
             m_Web = null;
             if (gameObject != null)
