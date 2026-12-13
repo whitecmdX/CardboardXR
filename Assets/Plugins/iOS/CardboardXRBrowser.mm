@@ -210,7 +210,7 @@ static void CBResolveWithApi(int handle, NSArray<NSString *> *apis, NSUInteger i
     CBWebViewState *state = ViewFor(handle);
     if (!state) return;
     if (index >= apis.count) {
-        NotifyUnity(state, "OnVideoFailed", "");
+        NotifyUnity(state, "OnVideoFailed", @"");
         return;
     }
     NotifyUnity(state, "OnBrowserStatus",
