@@ -202,9 +202,66 @@ extern "C" void CBWebViewPromptAddress(int handle, const char *currentUrl) {
     if ([NSThread isMainThread]) prompt(); else dispatch_async(dispatch_get_main_queue(), prompt);
 }
 
-// Resolves a YouTube video into playable stream URLs by fetching inside the page, where the
-// request looks exactly like the browser's own and no CDN can fingerprint-block it. The URLs come
-// back through the script message handler.
+// Asks one Piped instance for the video's streams and reports the playable URLs on success; on
+// failure walks down the instance list. Runs on the native NSURLSession stack, whose TLS
+// fingerprint no CDN flags (Unity's own requests get fingerprint-blocked) and which page
+// Content-Security-Policies cannot touch (in-page fetch() is blocked by youtube.com's CSP).
+static void CBResolveWithApi(int handle, NSArray<NSString *> *apis, NSUInteger index, NSString *videoId) {
+    CBWebViewState *state = ViewFor(handle);
+    if (!state) return;
+    if (index >= apis.count) {
+        NotifyUnity(state, "OnVideoFailed", "");
+        return;
+    }
+    NotifyUnity(state, "OnBrowserStatus",
+                [NSString stringWithFormat:@"Asking stream source %lu of %lu…",
+                 (unsigned long)(index + 1), (unsigned long)apis.count]);
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
+        [NSURL URLWithString:[NSString stringWithFormat:@"%@/streams/%@", apis[index], videoId]]];
+    request.timeoutInterval = 12;
+    [request setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
+        @"(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1" forHTTPHeaderField:@"User-Agent"];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CBWebViewState *current = ViewFor(handle);
+                if (!current) return;
+                NSDictionary *json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+                NSMutableArray<NSDictionary *> *muxed = [NSMutableArray array];
+                if ([json[@"videoStreams"] isKindOfClass:[NSArray class]]) {
+                    for (NSDictionary *stream in json[@"videoStreams"]) {
+                        if (![stream isKindOfClass:[NSDictionary class]]) continue;
+                        if ([stream[@"videoOnly"] boolValue]) continue;
+                        NSString *u = stream[@"url"];
+                        if (![u isKindOfClass:[NSString class]] || !u.length) continue;
+                        // Quality strings look like "360p" or "720p60".
+                        int q = 0;
+                        NSString *quality = stream[@"quality"];
+                        if ([quality isKindOfClass:[NSString class]])
+                            for (NSUInteger i = 0; i < quality.length; i++) {
+                                unichar c = [quality characterAtIndex:i];
+                                if (c >= '0' && c <= '9') q = q * 10 + (c - '0');
+                                else if (q) break;
+                            }
+                        [muxed addObject:@{@"u": u, @"q": @(q)}];
+                    }
+                    [muxed sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                        return [b[@"q"] compare:a[@"q"]];
+                    }];
+                }
+                NSMutableArray<NSString *> *urls = [NSMutableArray array];
+                for (NSDictionary *entry in muxed) [urls addObject:entry[@"u"]];
+                if ([json[@"hls"] isKindOfClass:[NSString class]] && [json[@"hls"] length])
+                    [urls addObject:json[@"hls"]];
+                if (urls.count) {
+                    NotifyUnity(current, "OnVideoResolved", [urls componentsJoinedByString:@"\n"]);
+                    return;
+                }
+                CBResolveWithApi(handle, apis, index + 1, videoId);
+            });
+        }] resume];
+}
+
 extern "C" void CBWebViewResolveVideo(int handle, const char *videoId) {
     void (^resolve)(void) = ^{
         CBWebViewState *state = ViewFor(handle);
@@ -214,33 +271,13 @@ extern "C" void CBWebViewResolveVideo(int handle, const char *videoId) {
         NSString *vid = [[NSString stringWithUTF8String:videoId ?: ""]
             stringByTrimmingCharactersInSet:[allowed invertedSet]];
         if (!vid.length) return;
-        NSData *apisJson = [NSJSONSerialization dataWithJSONObject:@[
+        CBResolveWithApi(handle, @[
             @"https://api.piped.private.coffee",
             @"https://pipedapi.kavin.rocks",
             @"https://pipedapi.reallyaweso.me",
             @"https://pipedapi.drgns.space",
             @"https://piped-api.lunar.icu",
-        ] options:0 error:nil];
-        NSString *apis = apisJson.length ? [[NSString alloc] initWithData:apisJson encoding:NSUTF8StringEncoding] : @"[]";
-        NSString *script = [NSString stringWithFormat:
-            @"(async()=>{"
-             "const apis=%@;"
-             "for(const api of apis){"
-             "try{"
-             "const r=await fetch(api+'/streams/%@');"
-             "if(!r.ok)continue;"
-             "const d=await r.json();"
-             "const muxed=(d.videoStreams||[]).filter(s=>s&&!s.videoOnly&&s.url)"
-             ".map(s=>({u:s.url,q:parseInt(s.quality)||0}));"
-             "muxed.sort((a,b)=>b.q-a.q);"
-             "const urls=muxed.map(m=>m.u);"
-             "if(d.hls)urls.push(d.hls);"
-             "if(urls.length){window.webkit.messageHandlers.cb.postMessage(JSON.stringify({t:'video',urls:urls}));return;}"
-             "}catch(e){}"
-             "}"
-             "window.webkit.messageHandlers.cb.postMessage(JSON.stringify({t:'video-fail'}));"
-             "})()", apis, vid];
-        [state->webView evaluateJavaScript:script completionHandler:nil];
+        ], 0, vid);
     };
     if ([NSThread isMainThread]) resolve(); else dispatch_async(dispatch_get_main_queue(), resolve);
 }
